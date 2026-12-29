@@ -697,6 +697,13 @@ class ServerConfigTests(unittest.TestCase):
         self.assertTrue(any("三、两天后再作打算。" in chunk["text"] for chunk in chunks))
         self.assertTrue(any(chunk["title"].startswith("第3章：") for chunk in build_source_chunks(source)))
 
+    def test_new_import_recognizes_consistent_bare_number_headings(self) -> None:
+        source = "故事名\n\n一　晨雾\n\n他打开门。\n\n二　归来\n\n阿姐站在窗前。\n\n三　夜晚\n\n灯灭了。"
+        new = [c["title"] for c in build_source_chunks(source, parser_version=3)]
+        self.assertEqual(new, ["作品开篇", "第1章：晨雾", "第2章：归来", "第3章：夜晚"])
+        self.assertEqual([c["title"] for c in build_source_chunks(source, parser_version=2)], ["作品开篇"])
+        self.assertEqual([c["title"] for c in build_source_chunks("一　未完成\n\n他继续写。", parser_version=3)], ["作品开篇"])
+
     def test_source_parser_keeps_special_opening_and_closing_sections_separate(self) -> None:
         chunks = build_source_chunks(
             "楔子：旧日\n故事从一场梦开始。\n\n第一章：新局\n主角推开了门。\n\nEpilogue: After the storm\n多年以后，所有人再次相逢。\n\nInterlude\n一封信被重新打开。"

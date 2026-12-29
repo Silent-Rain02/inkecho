@@ -378,7 +378,7 @@ def read_novel_registry() -> list[dict[str, Any]]:
             "created_at": float(item.get("created_at") or 0),
             "updated_at": float(item.get("updated_at") or 0),
             # Keep old chapter coordinates stable when updating the application.
-            "parser_version": 2 if item.get("parser_version") == 2 else 1,
+            "parser_version": item.get("parser_version") if item.get("parser_version") in (2, 3) else 1,
         }
         if isinstance(item.get("status_snapshot"), dict):
             normalized_item["status_snapshot"] = item["status_snapshot"]
@@ -1097,13 +1097,41 @@ def normalize_source_heading_line(raw_line: str) -> str:
     return line
 
 
-def normalize_import_heading_line(raw_line: str, parser_version: int = 1) -> str:
+def infer_bare_chapter_headings(text: str) -> dict[str, str]:
+    """Recognize a consistent bare-number chapter format, not isolated prose.
+
+    Some plain-text books label chapters '一　序幕' rather than 第1章. Only
+    adopt the format if at least three standalone, sequential headings begin
+    at one. Ordinary prose and older imports keep their meaning.
+    """
+    lines = text.splitlines()
+    found = []
+    pattern = re.compile(r"^([一二三四五六七八九十百千万零〇两0-9]+)[\u3000\t ]+([^。！？!?；;「」『』“”\n]{1,32})$")
+    for i, raw in enumerate(lines):
+        if (i and lines[i-1].strip()) or (i+1 < len(lines) and lines[i+1].strip()):
+            continue
+        line = raw.strip()
+        hit = pattern.fullmatch(line)
+        if not hit:
+            continue
+        number = int(hit[1]) if hit[1].isdigit() else chinese_numeral_to_int(hit[1])
+        if not number:
+            continue
+        found.append((number,line,hit[2].strip()))
+    if len(found) < 3 or [x[0] for x in found] != list(range(1,len(found)+1)):
+        return {}
+    return {line:f"第{number}章：{title}" for number,line,title in found}
+
+
+def normalize_import_heading_line(raw_line: str, parser_version: int = 1, bare_headings=None) -> str:
     """Reject ambiguous numbered prose without moving existing book anchors.
 
     A plain-text line such as '三、四天后再作打算。接着他说：…' can
     be a wrapped sentence, not a chapter. Explicit Markdown headings and
     第…章/回 markers retain their original handling. Old imports retain v1.
     """
+    if parser_version >= 3 and bare_headings and raw_line.strip() in bare_headings:
+        return bare_headings[raw_line.strip()]
     if parser_version >= 2 and not re.match(r"^\s*#{1,6}\s+", raw_line):
         line = raw_line.strip()
         numbered = re.match(r"^[一二三四五六七八九十百千万零〇两0-9]+\s*[、.．]\s*(.+)$", line)
@@ -1267,7 +1295,7 @@ def upload_novel_space(payload: dict[str, Any], progress_callback: Any = None) -
         "updated_at": now,
         # A new import gets the more conservative heading parser; replacing
         # a book deliberately retains its coordinate system.
-        "parser_version": (replace_target.get("parser_version", 1) if replace_existing else 2),
+        "parser_version": (replace_target.get("parser_version", 1) if replace_existing else 3),
     }
     try:
         temporary_path.write_text(text, encoding="utf-8")
@@ -1999,6 +2027,7 @@ def build_source_chunks(text: str, parser_version: int = 1) -> list[dict[str, st
     outer_part_heading = ""
     volume_heading = ""
     buffer: list[str] = []
+    bare_headings = infer_bare_chapter_headings(text) if parser_version >= 3 else None
 
     def natural_chunk_end(body: str, start: int) -> int:
         hard_end = min(start + SOURCE_CHUNK_CHARS, len(body))
@@ -2028,7 +2057,7 @@ def build_source_chunks(text: str, parser_version: int = 1) -> list[dict[str, st
         buffer.clear()
 
     for raw_line in text.splitlines():
-        line = normalize_import_heading_line(raw_line, parser_version) if len(raw_line) <= 350 else raw_line.strip()
+        line = normalize_import_heading_line(raw_line, parser_version, bare_headings) if len(raw_line) <= 350 else raw_line.strip()
         if not line:
             continue
         match = SOURCE_HEADING_RE.match(line) if len(raw_line) <= 350 else None
@@ -4447,8 +4476,18 @@ def static_asset_path(request_path: str) -> Path | None:
 
 @lru_cache(maxsize=3)
 def _studio_book_cached(space_id, path, signature, parser_version=1):
+    raw_bytes = path.read_bytes()
+    bare_headings = None
+    if parser_version >= 3:
+        encodings = ("utf-8-sig", "utf-16", "gb18030") if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "gb18030")
+        for encoding in encodings:
+            try:
+                bare_headings = infer_bare_chapter_headings(raw_bytes.decode(encoding))
+                break
+            except UnicodeError:
+                continue
     def heading(raw):
-        line = normalize_import_heading_line(raw, parser_version)
+        line = normalize_import_heading_line(raw, parser_version, bare_headings)
         if not SOURCE_HEADING_RE.fullmatch(line):
             return None
         if SOURCE_VOLUME_RE.fullmatch(line):
@@ -4460,7 +4499,7 @@ def _studio_book_cached(space_id, path, signature, parser_version=1):
             return heading.volume
         return f"{heading.volume} · {line}" if heading.volume and SOURCE_SECTION_RE.fullmatch(line) else line
     heading.part = heading.volume = ""
-    return studio.parse_book(space_id, path.read_bytes(), heading)
+    return studio.parse_book(space_id, raw_bytes, heading)
 
 
 def studio_book(space_id):
