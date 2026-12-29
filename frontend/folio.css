@@ -137,3 +137,12 @@ body[data-workspace-view=home] .toast{display:none;}
 #folio .f-prose::selection,#folio .f-prose *::selection{color:#244c40;background:#d7e4c9;}
 #folio .f-editor{min-height:44px;margin-bottom:10px;}
 #folio .f-editor:placeholder-shown{min-height:118px;}
+#folio .f-chat-controls{display:flex;align-items:center;gap:5px;}
+#folio .f-close-chat{display:none;}
+#folio .f-recovery{font:13px/1.6 system-ui,sans-serif;color:#795e36;background:#f3ecdf;padding:8px 10px;border-radius:5px;margin-top:12px;}
+@media(max-width:760px){
+  #folio .f-echo{position:fixed;z-index:40;inset:auto 8px max(8px,env(safe-area-inset-bottom)) 8px;width:auto;height:min(55dvh,490px);max-height:55dvh;min-height:220px;box-shadow:0 -6px 30px #243d3030;}
+  #folio .f-close-chat{display:inline-flex;padding:2px 8px;font-size:22px;align-items:center;justify-content:center;min-height:28px;}
+  #folio .f-layout.with-echo{padding-bottom:min(55dvh,490px);}
+  #folio .f-paperbar:has(.f-outline){gap:7px;}
+}

@@ -25,7 +25,7 @@ import json
 
 from openai import AzureOpenAI, OpenAI
 
-from inkecho import studio
+from inkecho import studio, branch_writer
 from inkecho.ecphory_memory import PersistentEcphoryMemoryBackend
 from inkecho.memory_extraction import is_meta_narrative_chapter
 from inkecho.reviewed_memory_pipeline import (
@@ -4482,14 +4482,36 @@ def studio_endpoint(path, data, verb):
     draft = store.get(book,data.get("draft_id")) if data.get("draft_id") else None
     settings = configured_provider_settings(data)
     scope = studio.conversation_scope(book,data,draft,settings.provider,settings.model)
+    # Keep the existing default stable until a matched-model quality comparison.
+    write_policy = env("INK_ECHO_WRITE_POLICY","") if data.get("mode") == "write" else ""
+    read_policy = env("INK_ECHO_READ_POLICY", studio.CHAPTER_ANCHOR_POLICY) if data.get("mode") == "ask" else ""
+    if read_policy in (studio.DIVERSE_PREFIX_POLICY, studio.CHAPTER_ANCHOR_POLICY):
+        scope = (*scope, read_policy)
+    candidate = write_policy == branch_writer.POLICY
+    if candidate:
+        scope = (*scope, branch_writer.POLICY)
     conversation_id, history = studio.conversations.begin(data.get("conversation_id"),scope)
     try:
-        messages, sources = studio.prepare(book,data,draft,history=history)
-        if not messages:
-            answer = "当前阅读范围没有检索到与问题明确匹配的原文，暂不能确认。可换用作品中的名称或选段再问。"
+        prepare = branch_writer.prepare_branch_messages if candidate else studio.prepare
+        unresolved = set()
+        if read_policy in (studio.DIVERSE_PREFIX_POLICY, studio.CHAPTER_ANCHOR_POLICY):
+            current = book.chapter(data.get("chapter_id"))
+            raw_question = data.get("question")
+            if isinstance(raw_question, str) and len(raw_question) <= 6000:
+                _, unresolved = studio.resolve_chapter_references(raw_question, book.chapters[:current.ordinal])
+        if unresolved:
+            messages, sources = [], []
+            answer = "在当前阅读范围内未能唯一定位你提到的章节。请从目录选定该章后用“本章”提问；若尚未读到，请读到该章再问。"
             truncated = False
             model_invoked = False
         else:
+            messages, sources = (prepare(book,data,draft,history=history) if candidate else
+                                 prepare(book,data,draft,history=history,read_policy=read_policy))
+        if not messages and not unresolved:
+            answer = "当前阅读范围没有检索到与问题明确匹配的原文，暂不能确认。可换用作品中的名称或选段再问。"
+            truncated = False
+            model_invoked = False
+        elif messages:
             response = build_client(settings).chat.completions.create(
                 model=settings.model, messages=messages, max_tokens=generation_budget(settings, 900), stream=False)
             answer = extract_text_content(response.choices[0].message.content if response.choices else "").strip()
@@ -4502,8 +4524,12 @@ def studio_endpoint(path, data, verb):
                   "source_revision":book.revision,"chapter_id":data["chapter_id"],
                   "visible_until":studio.read_boundary(book.chapter(data["chapter_id"]),data,draft),
                   "truncated":truncated,"model_invoked":model_invoked, **studio.citation_result(answer,sources)}
+        if candidate:
+            result["write_policy"] = branch_writer.POLICY
+        if read_policy in (studio.DIVERSE_PREFIX_POLICY, studio.CHAPTER_ANCHOR_POLICY):
+            result["read_policy"] = read_policy
         if not model_invoked:
-            result["reason"] = "no_lexical_match"
+            result["reason"] = "chapter_not_visible_or_ambiguous" if unresolved else "no_lexical_match"
     except Exception:
         studio.conversations.finish(conversation_id)
         raise

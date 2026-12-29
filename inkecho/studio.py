@@ -14,6 +14,11 @@ from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
+from .prefix_retrieval import (
+    POLICY as DIVERSE_PREFIX_POLICY, ANCHOR_POLICY as CHAPTER_ANCHOR_POLICY,
+    PrefixPool, resolve_chapter_references,
+)
+
 
 class Conflict(ValueError):
     """The caller's source or manuscript snapshot no longer matches."""
@@ -154,7 +159,7 @@ def read_boundary(chapter, params, draft=None):
     return upto
 
 
-def prepare(book, params, draft=None, history=()):
+def prepare(book, params, draft=None, history=(), read_policy=""):
     book.check_revision(params.get("source_revision"))
     current = book.chapter(params.get("chapter_id"))
     mode, question = params.get("mode"), params.get("question")
@@ -182,7 +187,11 @@ def prepare(book, params, draft=None, history=()):
     # Only the prefix is ever enumerated; inaccessible chapters cannot influence rankings.
     # A small stable heap bounds retrieval memory even for a very long book.
     heap, seq = [], 0
-    for chap in book.chapters[:current.ordinal]:
+    visible_chapters = book.chapters[:current.ordinal]
+    prefix_pool = PrefixPool(visible_chapters, question) if mode == "ask" and read_policy in (DIVERSE_PREFIX_POLICY, CHAPTER_ANCHOR_POLICY) else None
+    if read_policy == CHAPTER_ANCHOR_POLICY and prefix_pool is not None and not prefix_pool.explicit:
+        prefix_pool = None
+    for chap in visible_chapters:
         body = visible if chap.id == current.id else chap.text
         for off, quote in segments(body):
             if not quote.strip():
@@ -196,18 +205,21 @@ def prepare(book, params, draft=None, history=()):
                 score += 6
             seq += 1
             item = (score, chap.ordinal, seq, off, quote)
+            if prefix_pool is not None:
+                prefix_pool.consider(item)
             if len(heap) < 8:
                 heapq.heappush(heap, item)
             elif item > heap[0]:
                 heapq.heapreplace(heap, item)
-    if mode == "ask" and not selection and not lexical_match and not broad_reading_request(question):
+    if (mode == "ask" and not selection and not lexical_match
+            and not (prefix_pool is not None and prefix_pool.explicit) and not broad_reading_request(question)):
         # No current literal topic or established conversational anchor in the
         # accessible prefix. Do not promote recent but unrelated text as evidence.
         return [], []
     chosen = []
     if selection:
         chosen.append((current.ordinal, pos, selection))
-    for _, ordinal, _, off, quote in sorted(heap, reverse=True):
+    for _, ordinal, _, off, quote in (prefix_pool.choose(terms, diversity=0 if read_policy == CHAPTER_ANCHOR_POLICY else .25) if prefix_pool is not None else sorted(heap, reverse=True)):
         if not any(o == ordinal and a <= off and a+len(q) >= off+len(quote) for o,a,q in chosen):
             chosen.append((ordinal, off, quote))
     sources = []
