@@ -231,9 +231,6 @@ const workspaceGuideProgress = document.querySelector("#workspaceGuideProgress")
 const workspaceGuideAskAction = document.querySelector("#workspaceGuideAskAction");
 const workspaceGuideWriteAction = document.querySelector("#workspaceGuideWriteAction");
 const workspaceGuideSourceAction = document.querySelector("#workspaceGuideSourceAction");
-const atlasHomeNovelName = document.querySelector("#atlasHomeNovelName");
-const atlasHomeSourceStatus = document.querySelector("#atlasHomeSourceStatus");
-const atlasHomeSourceStats = document.querySelector("#atlasHomeSourceStats");
 const atlasMotionToggle = document.querySelector("#atlasMotionToggle");
 const modeGuideIcon = document.querySelector("#modeGuideIcon");
 const modeGuideKicker = document.querySelector("#modeGuideKicker");
@@ -3654,6 +3651,7 @@ function applyNovelUploadResult(payload, fileName = "小说文件") {
     false,
   );
   showToast(`「${uploaded.name}」已建立知识空间`);
+  window.dispatchEvent(new CustomEvent("ink:imported", { detail: { id: uploaded.id, readable: !empty } }));
   return uploaded;
 }
 
@@ -3690,7 +3688,7 @@ function markNovelSpaceUnavailable(space) {
 }
 
 function createProjectForNovelSpace(space) {
-  const service = getActiveProject()?.service || { provider: "custom_azure", model: providerDefaults.custom_azure };
+  const service = getActiveProject()?.service || { provider: "ollama", model: providerDefaults.ollama };
   const characters = getNovelCharacters(space);
   const project = createProject({
     id: `project-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -4157,7 +4155,7 @@ function createProject({ id, name, context, conversation, conversationArchive, c
   const safeService = service && typeof service === "object" ? service : {};
   const selectedProvider = Object.prototype.hasOwnProperty.call(providerDefaults, safeService.provider)
     ? safeService.provider
-    : "custom_azure";
+    : "ollama";
   const storedModels = safeService.models && typeof safeService.models === "object" ? safeService.models : {};
   const safeModels = Object.fromEntries(Object.keys(providerDefaults)
     .map((provider) => [provider, safeText(storedModels[provider], "", 160)])
@@ -4375,7 +4373,7 @@ function createInkEchoDefaultProject() {
       era: "蛊界 · 青茅山",
       world: "以《蛊真人》原作为本地知识库，围绕方源、蛊道体系和原作剧情进行续写与内容问答。",
     },
-    service: { provider: "custom_azure", model: providerDefaults.custom_azure },
+    service: { provider: "ollama", model: providerDefaults.ollama },
     characters: defaultCharacters,
     selectedCharacterName: "方源",
     mode: "续写",
@@ -4406,7 +4404,7 @@ function loadProjects() {
   }
 
   let context = { title: "蛊真人", era: "蛊界 · 青茅山", world: "以《蛊真人》原作为本地知识库，围绕方源、蛊道体系和原作剧情进行续写与内容问答。" };
-  let service = { provider: "custom_azure", model: providerDefaults.custom_azure };
+  let service = { provider: "ollama", model: providerDefaults.ollama };
   try {
     const savedContext = JSON.parse(localStorage.getItem(workspaceStorageKey) || "null");
     if (savedContext) context = { ...context, ...savedContext };
@@ -7457,17 +7455,6 @@ function syncWorkspacePage() {
   renderWorkspaceNovelSelect();
   const activeSpace = novelSpaceForProject();
   const activeReadiness = getNovelSpaceReadiness(activeSpace);
-  if (atlasHomeNovelName) atlasHomeNovelName.textContent = getCurrentNovelDisplayName();
-  if (atlasHomeSourceStatus) {
-    atlasHomeSourceStatus.textContent = activeSpace
-      ? `${getCurrentNovelDisplayName()} · ${activeReadiness.capability}`
-      : "还没有小说知识空间，先上传一本小说";
-  }
-  if (atlasHomeSourceStats) {
-    atlasHomeSourceStats.textContent = activeReadiness.canQuery
-      ? "浏览章节并引用原文"
-      : activeReadiness.capability;
-  }
   if (sourceReadinessText) {
     sourceReadinessText.textContent = activeReadiness.canQuery ? "原作依据已就绪" : activeReadiness.label;
   }
@@ -7610,6 +7597,7 @@ function syncSourcePageActions() {
 function setWorkspaceView(view, { announce = false, focus = false } = {}) {
   const nextView = workspaceGuides[view] ? view : "workbench";
   const previousView = activeWorkspaceView;
+  if (nextView !== previousView && !window.dispatchEvent(new CustomEvent("ink:leave-view", { cancelable: true, detail: { from: previousView, to: nextView } }))) return;
   if (nextView !== "workbench" && document.body.classList.contains("focus-mode")) setFocusMode(false);
   activeWorkspaceView = nextView;
   if (workspaceNavMore) workspaceNavMore.open = !["library", "workbench"].includes(nextView);
@@ -7647,8 +7635,8 @@ function setWorkspaceView(view, { announce = false, focus = false } = {}) {
   if (nextView !== previousView) window.scrollTo({ top: 0, left: 0, behavior: "auto" });
 
   if (nextView === "home") {
-    if (announce) showToast("已返回故事星图");
-    if (focus) document.querySelector("[data-atlas-task]")?.focus();
+    if (announce) showToast("已返回书桌");
+    if (focus) document.getElementById("folio")?.querySelector("button")?.focus();
   } else if (nextView === "library") {
     if (announce) showToast("小说库是进入知识空间和工作台的主入口");
     if (focus) novelSpaceList?.querySelector(".novel-space-card.is-active .page-primary-button")?.focus();

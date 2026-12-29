@@ -369,12 +369,12 @@ def chapter_source_spans(text: str, limit: int = 160) -> list[dict[str, Any]]:
         start = match.start() + leading
         end = match.end() - trailing
         value = text[start:end]
-        if len(value) < 8:
+        if not value:
             continue
         if len(value) > 280:
             for offset in range(0, len(value), 220):
                 piece = value[offset:offset + 220].strip()
-                if len(piece) < 8:
+                if not piece:
                     continue
                 piece_start = text.find(piece, start + offset, end)
                 if piece_start >= 0:

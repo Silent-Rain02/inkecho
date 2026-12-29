@@ -1,43 +1,21 @@
-# ChatGPT project context
+# InkEcho development guide
 
-This directory is a local mirror of the ChatGPT project “用于文学作品对话、二创的项目”.
+InkEcho 是本地优先的长篇故事阅读和创作工作台。目标是读懂作品、保留作者决定权，并让创作在有依据的故事世界内推进。
 
-- Treat every file under `sources/` as read-only reference material.
-- Do not edit, rename, move, or delete synced project files.
-- These files may be replaced the next time a task is created from this ChatGPT project.
+## 产品原则
 
+- 从读者或创作者当前的任务出发；只展示会改变其行动的信息。
+- 以正文、稿件和自然对话为中心。少表单、少重复说明、少工程指标；设置与诊断按需展开。
+- 原作只读。作者接受的稿件才是正式创作；生成提案可编辑、拒绝、撤销，分支互不污染。
+- 区分文本揭示位置、故事时间、角色的知情范围和作者创作设想。严格阅读边界由宿主限制，不仅靠提示词。事实引用能回到原文；确认章节标记不等同语义验证。
+- 保留合法原始材料和来源位置；后台索引不能声称覆盖未读正文。上传、阅读、搜索不要求先连模型。
+- 默认本地优先；不访问用户未选择的文件、不隐式把内容传给远端、不提交小说原文、运行数据、密钥或私人配置。公开示例仅原创或明确授权。
 
-## Project instructions
+## 验收与交付
 
-InkEcho 是一个本地优先的小说知识空间、原作问答和续写工作台。开发时以“原文证据可追溯、空间之间不串线、模型失败不伪造答案”为基本边界。
+真实读者/创作者任务的效果优先：检查来源支持、当前状态、连贯性、稿件采纳、操作阻力和成本。测试是必要的最低工程门禁，数量不是质量指标；远端仅保留必要、高价值回归，不新增大量快照、临时测试夹具、跑批日志、内部评估报告。
 
-### 文件与数据边界
-
-- `sources/` 是项目同步的参考资料，保持只读，不要编辑、重命名、移动或删除其中的文件。
-- `.inkecho-data/` 保存本机小说原文、章节索引、记忆 checkpoint 和后台任务状态，已被 `.gitignore` 排除；不要强行加入 Git。
-- `.env`、API key、自定义节点 endpoint、logid 和本地小说路径只允许存在于本机配置，不得写入源码、README、测试或提交记录。
-- README 可以描述配置变量名和数据边界，但不要写入真实密钥或完整原文。
-
-### 本地开发与验证
-
-- 默认服务端口是 `5174`：`python3 server.py`，浏览器访问 `http://127.0.0.1:5174`。
-- 修改后至少运行：
-  - `node --check frontend/app.js`
-  - `python3 -m py_compile server.py inkecho/*.py tests/*.py`
-  - `python3 -m unittest discover -s tests -p 'test_*.py'`
-  - `git diff --check`
-- 全文记忆任务应通过 `inkecho/reviewed_memory_pipeline.py` 的 checkpoint 恢复；不要为了测试删除 `.inkecho-data/` 或正在运行的后台任务。
-- 记忆抽取结果必须保留章节来源和原文证据边界；规则索引、模型记忆和用户手动笔记要保持可区分。
-
-### 目录约定
-
-- `server.py` 是唯一的本地启动入口；后端领域逻辑位于 `inkecho/` Python package。
-- 浏览器资源位于 `frontend/`，服务端通过 `/`、`/app.js` 和 `/styles.css` 提供，不要重新平铺回根目录。
-- 测试统一位于 `tests/`；评估 / 审计 harness 统一位于 `scripts/`，不要把临时测试脚本提交到根目录。
-- 架构、评估和交接说明位于 `docs/`，产品入口说明只维护在 `README.md`。
-
-### 提交规范
-
-- 使用 `apply_patch` 修改文本文件，提交前检查 `git status -sb` 和 `git diff --stat`。
-- 只提交与当前任务相关的源码、测试和文档；本机小说、运行日志、缓存和密钥不上传。
-- GitHub 发布前应先运行上面的验证命令，再使用有意义的提交信息推送当前功能分支。
+- 唯一服务入口 `python server.py`，默认 `127.0.0.1:5173`；前端在 `frontend/`，后端领域模块在 `inkecho/`。
+- `sources/` 是只读同步参考材料；`.inkecho-data/`、`.env` 和工作目录中用户数据不能提交或覆盖。保留旧项目及用户手改，迁移前备份。
+- 实现后实际走查浏览器入口，用有授权的本机/用户授权模型或清楚标注的真实 Agent 推理。报告成功范围和不能验证的部分，不能把模拟回包说成真实 API 推理。
+- 最小工程门禁：Node 语法、Python 编译、现有针对性回归、`git diff --check`。只提交与目标相关的源码、必要测试及简明文档；不推送任何工作环境或隐私数据。

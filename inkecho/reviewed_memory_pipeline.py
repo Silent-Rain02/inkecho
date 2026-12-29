@@ -155,7 +155,7 @@ def _review_chapter(
 ) -> dict[str, Any]:
     if cancelled():
         raise ReviewedMemoryCancelled()
-    title = str(preview["title"])
+    title = str(preview.get("source_title") or preview["title"])
     text = str(preview["text"])
     spans = source_spans_for_version(text, PIPELINE_PROMPT_VERSION)
     raw = completion_json(
@@ -176,6 +176,8 @@ def _review_chapter(
         "chapter": title,
         "source_chunk_start": int(preview.get("source_chunk_start") or 0),
         "source_chunk_end": int(preview.get("source_chunk_end") or 0),
+        "unit_id": str(preview.get("unit_id") or preview["title"]),
+        "source_window_start": int(preview.get("source_window_start") or 0),
         **validation,
         "reviews": [],
         "promoted_facts": [],
@@ -238,31 +240,32 @@ def run_reviewed_memory_pipeline(
 ) -> dict[str, Any]:
     """Extract, independently review, and gate a bounded representative sample."""
     completed = {
-        str(item.get("chapter") or ""): item
+        str(item.get("unit_id") or item.get("chapter") or ""): item
         for item in (existing_chapters or [])
         if isinstance(item, dict) and item.get("chapter") and not item.get("parse_error")
     }
     total = len(previews)
     for index, preview in enumerate(previews):
-        title = str(preview["title"])
+        title = str(preview.get("unit_id") or preview["title"])
         if title not in completed:
             completed[title] = _review_chapter(
                 preview, client, model, token_budget, extract_text, cancelled,
                 usage_callback=usage_callback,
             )
-        ordered = [completed[str(item["title"])] for item in previews if str(item["title"]) in completed]
+        ordered = [completed[key] for item in previews if (key := str(item.get("unit_id") or item["title"])) in completed]
         progress(
             round(len(ordered) / max(1, total) * 88),
-            f"正在审查代表章节（{len(ordered)}/{total}）",
+            f"正在审查原文片段（{len(ordered)}/{total}）",
             ordered,
         )
-    chapters = [completed[str(item["title"])] for item in previews]
+    chapters = [completed[str(item.get("unit_id") or item["title"])] for item in previews]
     score = score_run(chapters, require_reviews=True)
     claims = [
         {
             **fact,
             "chapter": chapter["chapter"],
             "chunk_index": int(chapter.get("source_chunk_start") or 0),
+            "source_window_start": int(chapter.get("source_window_start") or 0),
         }
         for chapter in chapters
         for fact in chapter.get("promoted_facts", [])

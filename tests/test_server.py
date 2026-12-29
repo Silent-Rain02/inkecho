@@ -1012,9 +1012,9 @@ class ServerConfigTests(unittest.TestCase):
             }
         )[0]["content"]
         self.assertIn("当前角色：InkEcho", qa_prompt)
-        self.assertIn("《蛊真人》原作资料助手", qa_prompt)
+        self.assertIn("《我的作品》原作资料助手", qa_prompt)
         self.assertIn("事实优先", qa_prompt)
-        self.assertIn("你是 InkEcho 的《蛊真人》原作资料助手", qa_prompt)
+        self.assertIn("你是 InkEcho 的《我的作品》原作资料助手", qa_prompt)
         self.assertIn("分层说明原作依据", qa_prompt)
         self.assertIn("事实句末尽量使用“（依据：章节标题）”", qa_prompt)
         self.assertIn("不得用模型记忆把多个片段拼成未被明确支持的结论", qa_prompt)
@@ -3912,7 +3912,7 @@ class HttpRouteTests(unittest.TestCase):
         self.assertNotIn("README.md", STATIC_FILES)
 
     def test_static_file_allowlist_contains_only_runtime_assets(self) -> None:
-        self.assertEqual(STATIC_FILES, {"index.html", "styles.css", "app.js"})
+        self.assertEqual(STATIC_FILES, {"index.html", "styles.css", "app.js", "folio.css", "folio.js"})
         self.assertTrue(static_asset_path("/index.html").is_file())
         self.assertIsNone(static_asset_path("/.env"))
         self.assertIsNone(static_asset_path("/../.env"))

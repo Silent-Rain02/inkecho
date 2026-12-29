@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
 import hashlib
 import io
 import math
@@ -24,6 +25,7 @@ import json
 
 from openai import AzureOpenAI, OpenAI
 
+from inkecho import studio
 from inkecho.ecphory_memory import PersistentEcphoryMemoryBackend
 from inkecho.memory_extraction import is_meta_narrative_chapter
 from inkecho.reviewed_memory_pipeline import (
@@ -48,9 +50,9 @@ MAX_UPLOAD_FILE_BYTES = 40_000_000
 MAX_UPLOAD_BATCH_FILES = 32
 MAX_SOURCE_CHAPTER_PREVIEW_CHARS = 12_000
 DEFAULT_HISTORY_CHARS = 48_000
-STATIC_FILES = {"index.html", "styles.css", "app.js"}
+STATIC_FILES = {"index.html", "styles.css", "app.js", "folio.css", "folio.js"}
 DEFAULT_REQUEST_TIMEOUT = 120.0
-DEFAULT_SOURCE_NAME = "蛊真人"
+DEFAULT_SOURCE_NAME = "我的作品"
 DEFAULT_SOURCE_ID = "default-source"
 NOVEL_SPACE_DIR_NAME = ".inkecho-data"
 NOVEL_SPACE_REGISTRY_NAME = "novel_spaces.json"
@@ -61,7 +63,7 @@ MAX_SOURCE_CHUNKS = 20_000
 MAX_SOURCE_CACHED_SPACES = 6
 # Bump whenever chunking, heading normalization, or extraction semantics
 # change; stale derived indexes must never mask a newer parser.
-SOURCE_INDEX_SCHEMA_VERSION = 7
+SOURCE_INDEX_SCHEMA_VERSION = 8
 SOURCE_KNOWLEDGE_SCHEMA_VERSION = 1
 MAX_SOURCE_KNOWLEDGE_ITEMS = 2400
 NOVEL_UPLOAD_JOB_RETENTION_SECONDS = 3600
@@ -549,6 +551,8 @@ def delete_novel_space(space_id: str) -> dict[str, Any]:
         _source_search_cache.clear()
     invalidate_source_index_cache(normalized)
     delete_reviewed_memory_state(normalized)
+    studio_store().remove_space(normalized)
+    _studio_book_cached.cache_clear()
     return {
         "id": normalized,
         "name": str((target or {}).get("name") or "未命名小说"),
@@ -1651,6 +1655,27 @@ def reviewed_memory_preview(space_id: str = "", query: str = "", category: str =
     }
 
 
+def full_review_windows(chunks):
+    """Schedule all source chunks, including short passages and repeated headings.
+
+    The bounded evidence parser accepts at most 160 spans per call. At most 80
+    sentence breaks and 1,800 characters leave room for split long sentences.
+    """
+    from collections import Counter
+    occurrences = Counter(c["title"] for c in chunks)
+    previews = []
+    for idx, chunk in enumerate(chunks, 1):
+        title = chunk["title"]
+        windows = list(studio.segments(chunk["text"], maximum=1800, max_stops=80))
+        for num, (off, text) in enumerate(windows, 1):
+            if not text.strip():
+                continue
+            label = title if occurrences[title] == 1 and len(windows) == 1 else f"{title} · 原文块 {idx}.{num}"
+            previews.append({"title":label,"unit_id":f"full:{idx}:{num}","text":text,"source_chunk_start":idx,"source_chunk_end":idx,
+                             "source_title":title,"source_window_start":off,"characters":len(text)})
+    return previews
+
+
 def start_reviewed_memory_job(payload: dict[str, Any]) -> dict[str, Any]:
     space_id = str(payload.get("novel_space_id") or DEFAULT_SOURCE_ID).strip()[:100]
     if not is_known_novel_space(space_id):
@@ -1672,25 +1697,20 @@ def start_reviewed_memory_job(payload: dict[str, Any]) -> dict[str, Any]:
     ]
     if not titles:
         titles = ["作品开篇"]
-    initial_titles = titles if scope == "full" else representative_titles(
-        titles, min(MAX_SAMPLE_CHAPTERS, chapter_limit + 2),
-    )
-    preview_candidates = source_chapter_previews(
-        initial_titles, space_id=space_id, limit=MAX_SOURCE_CHAPTER_PREVIEW_CHARS,
-    )
-    eligible_previews = [
-        preview for preview in preview_candidates
-        if not is_meta_narrative_chapter(str(preview.get("title") or ""), str(preview.get("text") or ""))
-    ]
     if scope == "full":
-        previews = eligible_previews
+        # Source previews are intentionally truncated for browsing, never for a full build.
+        # Windows are independently addressable even when two adjacent chapters share a title.
+        previews = full_review_windows(source_chunks(space_id))
     else:
-        selected_titles = representative_titles(
-            [str(preview["title"]) for preview in eligible_previews], chapter_limit,
-        )
+        initial_titles = representative_titles(titles, min(MAX_SAMPLE_CHAPTERS, chapter_limit + 2))
+        preview_candidates = source_chapter_previews(
+            initial_titles, space_id=space_id, limit=MAX_SOURCE_CHAPTER_PREVIEW_CHARS)
+        eligible_previews = [p for p in preview_candidates
+                             if not is_meta_narrative_chapter(str(p.get("title") or ""),str(p.get("text") or ""))]
+        selected_titles = representative_titles([str(p["title"]) for p in eligible_previews], chapter_limit)
         preview_by_title = {str(preview["title"]): preview for preview in eligible_previews}
         previews = [preview_by_title[title] for title in selected_titles]
-    selected_titles = [str(preview["title"]) for preview in previews]
+    selected_titles = [str(preview.get("unit_id") or preview["title"]) for preview in previews]
     if not previews:
         raise ValueError("当前小说没有可用于构建记忆的章节")
     client = build_client(settings)
@@ -1972,15 +1992,13 @@ def build_source_chunks(text: str) -> list[dict[str, str]]:
         return boundary + 1 if boundary >= soft_start else hard_end
 
     def flush() -> None:
-        if not buffer or len(chunks) >= MAX_SOURCE_CHUNKS:
+        if not buffer:
             return
         body = "\n".join(buffer).strip()
         if not body:
             return
         start = 0
         while start < len(body):
-            if len(chunks) >= MAX_SOURCE_CHUNKS:
-                break
             end = natural_chunk_end(body, start)
             part = body[start:end].strip()
             if part:
@@ -1989,10 +2007,10 @@ def build_source_chunks(text: str) -> list[dict[str, str]]:
         buffer.clear()
 
     for raw_line in text.splitlines():
-        line = normalize_source_heading_line(raw_line)
+        line = normalize_source_heading_line(raw_line) if len(raw_line) <= 350 else raw_line.strip()
         if not line:
             continue
-        match = SOURCE_HEADING_RE.match(line)
+        match = SOURCE_HEADING_RE.match(line) if len(raw_line) <= 350 else None
         if match:
             flush()
             if SOURCE_VOLUME_RE.match(line):
@@ -2013,7 +2031,7 @@ def build_source_chunks(text: str) -> list[dict[str, str]]:
             else:
                 heading = line[:120]
             continue
-        buffer.append(line)
+        buffer.append(raw_line.strip())
         if sum(len(item) for item in buffer) >= SOURCE_CHUNK_CHARS * 2:
             flush()
     flush()
@@ -3983,6 +4001,8 @@ def source_citation_metadata(answer: str, references: list[str]) -> dict[str, An
         status = "none"
     return {
         "source_citation_status": status,
+        "source_citation_scope": "chapter_reference_only",
+        "semantic_support": "not_checked",
         "source_citations": citations[:8],
         "source_citations_unverified": unverified[:8],
     }
@@ -4170,7 +4190,7 @@ def extract_text_content(content: Any) -> str:
 
 def error_status(exc: Exception) -> HTTPStatus:
     """Classify malformed client input separately from upstream failures."""
-    if isinstance(exc, NovelMemoryConflict):
+    if isinstance(exc, (NovelMemoryConflict, studio.Conflict)):
         return HTTPStatus.CONFLICT
     if isinstance(exc, ValueError):
         return HTTPStatus.BAD_REQUEST
@@ -4178,7 +4198,7 @@ def error_status(exc: Exception) -> HTTPStatus:
 
 
 def provider_settings(provider: str | None = None, requested_model: str | None = None) -> ProviderSettings:
-    selected = (provider or env("INK_ECHO_PROVIDER", "custom_azure")).lower()
+    selected = (provider or env("INK_ECHO_PROVIDER", "ollama")).lower()
     if selected not in SUPPORTED_PROVIDERS:
         raise ValueError(f"不支持的模型服务：{selected}")
 
@@ -4216,7 +4236,7 @@ def provider_missing_keys(provider: str, requested_model: str | None = None) -> 
 
 def provider_health_snapshot(provider: str | None = None, requested_model: str | None = None, space_id: str = "") -> dict[str, Any]:
     """Report configuration using the model currently selected in the UI."""
-    selected = (provider or env("INK_ECHO_PROVIDER", "custom_azure")).lower()
+    selected = (provider or env("INK_ECHO_PROVIDER", "ollama")).lower()
     providers = {name: provider_settings(name).configured for name in sorted(SUPPORTED_PROVIDERS)}
     provider_details = {
         name: {
@@ -4238,6 +4258,8 @@ def provider_health_snapshot(provider: str | None = None, requested_model: str |
         "provider": selected,
         "providers": providers,
         "provider_details": provider_details,
+        "transport": provider_transport(selected),
+        "connection_verified": False,
         "source": source_status(space_id),
         "history_budget": history_budget_chars(),
         "request_timeout": request_timeout_seconds(),
@@ -4276,6 +4298,35 @@ def configured_provider_settings(payload: dict[str, Any]) -> ProviderSettings:
     return settings
 
 
+def provider_transport(provider):
+    """Classify the configured destination, not the provider's friendly name."""
+    keys = {
+        "ollama": ("INK_ECHO_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"),
+        "compatible": ("INK_ECHO_COMPATIBLE_BASE_URL", ""),
+        "openai": ("INK_ECHO_OPENAI_BASE_URL", "https://api.openai.com/v1"),
+        "azure": ("INK_ECHO_AZURE_ENDPOINT", ""),
+        "custom_azure": ("INK_ECHO_CUSTOM_AZURE_ENDPOINT", ""),
+    }
+    key, default = keys.get(provider, ("", ""))
+    target = env(key, default) if key else ""
+    host = (urlparse(target).hostname or "").lower()
+    if not host:
+        return "unconfigured"
+    return "loopback" if host in {"localhost","127.0.0.1","::1"} else "network"
+
+
+def local_transport_options(provider):
+    # Local manuscripts must never leak via a process-wide environment proxy.
+    # No redirects, including redirects from a local gateway to another host.
+    if provider_transport(provider) != "loopback":
+        return {}
+    try:
+        from openai import DefaultHttpxClient as HttpClient
+    except ImportError:  # early 1.x SDKs used the public httpx.Client
+        from httpx import Client as HttpClient
+    return {"http_client": HttpClient(trust_env=False, follow_redirects=False, timeout=request_timeout_seconds())}
+
+
 def build_client(settings: ProviderSettings) -> OpenAI | AzureOpenAI:
     timeout = request_timeout_seconds()
     if settings.provider == "ollama":
@@ -4283,6 +4334,7 @@ def build_client(settings: ProviderSettings) -> OpenAI | AzureOpenAI:
             api_key=env("INK_ECHO_OLLAMA_API_KEY", "ollama"),
             base_url=env("INK_ECHO_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/"),
             timeout=timeout,
+            **local_transport_options(settings.provider),
         )
 
     if settings.provider == "openai":
@@ -4290,6 +4342,7 @@ def build_client(settings: ProviderSettings) -> OpenAI | AzureOpenAI:
             api_key=env("INK_ECHO_OPENAI_API_KEY"),
             base_url=env("INK_ECHO_OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
             timeout=timeout,
+            **local_transport_options(settings.provider),
         )
 
     if settings.provider == "compatible":
@@ -4300,6 +4353,7 @@ def build_client(settings: ProviderSettings) -> OpenAI | AzureOpenAI:
             api_key=api_key,
             base_url=env("INK_ECHO_COMPATIBLE_BASE_URL").rstrip("/"),
             timeout=timeout,
+            **local_transport_options(settings.provider),
         )
 
     if settings.provider == "azure":
@@ -4312,6 +4366,7 @@ def build_client(settings: ProviderSettings) -> OpenAI | AzureOpenAI:
             azure_endpoint=endpoint,
             default_headers=headers,
             timeout=timeout,
+            **local_transport_options(settings.provider),
         )
 
     headers = optional_logid_header("INK_ECHO_CUSTOM_AZURE_LOGID")
@@ -4359,10 +4414,82 @@ def optional_logid_header(name: str) -> dict[str, str]:
 def static_asset_path(request_path: str) -> Path | None:
     """Resolve only the small set of browser assets that the app needs."""
     relative = request_path.lstrip("/") or "index.html"
+    if relative == "folio-demo.txt":
+        example = ROOT / "examples" / "潮线校时.txt"
+        return example if example.is_file() else None
     if relative not in STATIC_FILES:
         return None
     candidate = (FRONTEND_ROOT / relative).resolve()
     return candidate if candidate.is_file() else None
+
+
+@lru_cache(maxsize=3)
+def _studio_book_cached(space_id, path, signature):
+    def heading(raw):
+        line = normalize_source_heading_line(raw)
+        if not SOURCE_HEADING_RE.fullmatch(line):
+            return None
+        if SOURCE_VOLUME_RE.fullmatch(line):
+            if "部" in line.split("：")[0].split(":")[0]:
+                heading.part = line
+                heading.volume = line
+            else:
+                heading.volume = (" · ".join([heading.part, line]) if heading.part else line)
+            return heading.volume
+        return f"{heading.volume} · {line}" if heading.volume and SOURCE_SECTION_RE.fullmatch(line) else line
+    heading.part = heading.volume = ""
+    return studio.parse_book(space_id, path.read_bytes(), heading)
+
+
+def studio_book(space_id):
+    if not isinstance(space_id, str) or not is_known_novel_space(space_id):
+        raise ValueError("请先选择已导入的作品")
+    path = source_file_path(space_id)
+    if not path or not path.is_file():
+        raise ValueError("请先导入本地原文")
+    if space_id != DEFAULT_SOURCE_ID and not path.resolve().is_relative_to(novel_space_root()):
+        raise ValueError("原文文件不在作品库内")
+    stat = path.stat()
+    return _studio_book_cached(space_id, path, (stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size))
+
+
+def studio_store():
+    return studio.Manuscripts(novel_space_root() / "studio.sqlite3")
+
+
+def studio_endpoint(path, data, verb):
+    book = studio_book(data.get("novel_space_id"))
+    store = studio_store()
+    if verb == "GET" and path == "book":
+        return {"book":{"id":book.id,"revision":book.revision,"title": source_name(book.id),
+                        "chapters":[c.metadata() for c in book.chapters],"drafts":store.list(book)}}
+    if verb == "GET" and path == "chapter":
+        if data.get("source_revision"):
+            book.check_revision(data["source_revision"])
+        chapter = book.chapter(data.get("chapter_id"))
+        start = int(data.get("offset") or 0)
+        if not 0 <= start <= len(chapter.text):
+            raise ValueError("原文位置已失效")
+        end = min(len(chapter.text),start+6000)
+        return {"chapter":{**chapter.metadata(), "source_revision":book.revision, "offset":start,
+                           "next_offset":end if end<len(chapter.text) else None,"text":chapter.text[start:end]}}
+    if path == "draft":
+        return {"draft":store.get(book,data.get("draft_id")) if verb=="GET" else store.edit(book,data)}
+    if verb != "POST" or path != "ask":
+        raise ValueError("未知的书桌操作")
+    book.check_revision(data.get("source_revision"))
+    draft = store.get(book,data.get("draft_id")) if data.get("draft_id") else None
+    messages, sources = studio.prepare(book,data,draft)
+    settings = configured_provider_settings(data)
+    response = build_client(settings).chat.completions.create(
+        model=settings.model, messages=messages, max_tokens=generation_budget(settings, 900), stream=False)
+    answer = extract_text_content(response.choices[0].message.content if response.choices else "").strip()
+    if not answer:
+        raise ValueError("模型没有返回正文，请重试")
+    return {"answer":answer,"provider":settings.provider,"model":settings.model,
+            "source_revision":book.revision,"chapter_id":data["chapter_id"],
+            "visible_until":studio.read_boundary(book.chapter(data["chapter_id"]),data,draft),
+            "truncated":completion_was_truncated(response), **studio.citation_result(answer,sources)}
 
 
 def build_messages(payload: dict[str, Any]) -> list[dict[str, str]]:
@@ -4727,9 +4854,16 @@ class InkEchoHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
+        if parsed.path in {"/api/studio/book", "/api/studio/chapter", "/api/studio/draft"}:
+            try:
+                data = {k:v[0] for k,v in parse_qs(parsed.query).items()}
+                self.send_json({"ok": True, **studio_endpoint(parsed.path.rsplit("/",1)[1],data,"GET")})
+            except Exception as exc:
+                self.send_json({"ok": False,"error":public_error(exc)},status=error_status(exc))
+            return
         if parsed.path == "/api/health":
             query = parse_qs(parsed.query)
-            provider = query.get("provider", [env("INK_ECHO_PROVIDER", "custom_azure")])[0]
+            provider = query.get("provider", [env("INK_ECHO_PROVIDER", "ollama")])[0]
             model = query.get("model", [""])[0]
             space_id = query.get("novel_space_id", [DEFAULT_SOURCE_ID])[0]
             try:
@@ -4786,7 +4920,7 @@ class InkEchoHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "job_id": job_id, **job})
             return
         if parsed.path == "/api/models":
-            provider = parse_qs(parsed.query).get("provider", [env("INK_ECHO_PROVIDER", "custom_azure")])[0]
+            provider = parse_qs(parsed.query).get("provider", [env("INK_ECHO_PROVIDER", "ollama")])[0]
             try:
                 models = list_provider_models(provider)
                 # Azure deployment names are configured locally because many
@@ -4851,12 +4985,14 @@ class InkEchoHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path not in {"/api/chat", "/api/chat/stream", "/api/probe", "/api/summarize", "/api/source/search", "/api/source/summarize", "/api/novels/upload", "/api/novels/upload-cancel", "/api/novels/remove", "/api/novels/rename", "/api/novels/memory", "/api/novels/memory/preview", "/api/novels/knowledge", "/api/novels/reviewed-memory/start", "/api/novels/reviewed-memory/cancel", "/api/novels/reviewed-memory/promote"}:
+        if path not in {"/api/studio/draft", "/api/studio/ask", "/api/chat", "/api/chat/stream", "/api/probe", "/api/summarize", "/api/source/search", "/api/source/summarize", "/api/novels/upload", "/api/novels/upload-cancel", "/api/novels/remove", "/api/novels/rename", "/api/novels/memory", "/api/novels/memory/preview", "/api/novels/knowledge", "/api/novels/reviewed-memory/start", "/api/novels/reviewed-memory/cancel", "/api/novels/reviewed-memory/promote"}:
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
         try:
             payload = self.read_payload(MAX_UPLOAD_BODY_BYTES if path == "/api/novels/upload" else MAX_BODY_BYTES)
-            if path == "/api/novels/upload":
+            if path in {"/api/studio/draft","/api/studio/ask"}:
+                self.send_json({"ok": True, **studio_endpoint(path.rsplit("/",1)[1],payload,"POST")})
+            elif path == "/api/novels/upload":
                 if payload.get("async"):
                     self.send_json({"ok": True, **start_novel_upload_job(payload)})
                 else:

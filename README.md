@@ -1,56 +1,35 @@
 # InkEcho
 
-![InkEcho cover](assets/inkecho-cover.png)
+**读懂一个故事，创作自己的故事。**
 
-InkEcho 是一个本地优先的文学创作工作台：上传任意小说，建立可追溯的知识空间，再进行原作问答、续写和二创管理。
+InkEcho 是本地优先的文学阅读与创作工作台。导入自己有权使用的小说或稿件，在原作的章节和证据基础上问答、阅读、构思情节与创作独立分支。
 
-[![CI](https://github.com/Silent-Rain02/inkecho/actions/workflows/ci.yml/badge.svg)](https://github.com/Silent-Rain02/inkecho/actions/workflows/ci.yml)
-
-## 为什么是 InkEcho
-
-小说问答和续写真正困难的地方，不是生成一段文字，而是让模型知道：
-
-- 这句话来自哪一章原文；
-- 某个设定在剧情推进后是否发生变化；
-- 当前创作不能误用未来剧情；
-- 用户上传的原文和模型服务之间应该如何隔离。
-
-InkEcho 围绕这些边界构建了“小说空间 → 原文索引 → 审查记忆 → 创作会话”的工作流。
-
-## 核心能力
-
-- **小说空间**：上传 TXT、Markdown、HTML、DOCX、EPUB、FB2 或 PDF，每部小说拥有独立的原文、索引、记忆和创作项目。
-- **原作问答**：按章节、人物、事件和设定检索有限原文片段，回答保留章节引用和依据核验状态。
-- **非照抄式续写**：以当前章节、场景目标、角色设定和已核对依据组织上下文，自动隔离未来剧情。
-- **结构化记忆**：模型提取人物、关系、世界规则、物品和剧情事实；每条记忆都保留章节来源，并允许同一知识随时间演化。
-- **后台构建**：全文记忆构建支持 checkpoint、断点续跑、流式预览和实时 token / 时间 / 完成度指标。
-- **多模型服务**：支持 Ollama、OpenAI、Azure OpenAI 和自定义 OpenAI-compatible / Azure-compatible 节点。
-- **本地优先**：小说原文、章节索引、记忆和项目数据默认保存在 `.inkecho-data/`，不会被 Git 跟踪。
-
-## 运行
+## 开始使用
 
 需要 Python 3.11+。
 
 ```bash
-python3 -m venv .venv
+python -m venv .venv
+# macOS / Linux
 source .venv/bin/activate
-pip install -r requirements.txt
-python3 server.py
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python server.py
 ```
 
-打开 <http://127.0.0.1:5174>。
+访问 [http://127.0.0.1:5173](http://127.0.0.1:5173)。
 
-纯前端结构位于 `frontend/`，但需要模型服务和小说解析时，应通过 `server.py` 启动完整应用。
+1. **打开一本书**：导入自己的 TXT、Markdown、HTML、DOCX、EPUB、FB2 或 PDF，或使用原创示例 [《潮线校时》](examples/潮线校时.txt)。
+2. **阅读与探讨**：浏览章节，围绕当前读到的位置提问，回到来源核对。没有连接模型时也能上传和阅读。
+3. **写自己的故事**：从当前章节开启创作稿件，使用书边助手辅助构思和编辑。候选段可修改、采纳、舍弃；稿件可保存、撤销、另存分支及导出 Markdown，不改原作。
 
-## 配置模型
+新版书桌的原作问答只读取当前可见位置及之前的原文；它不会自动读入后文或其他稿件。更多工具中的旧版对话、原作搜索与空间记忆保留既有行为，**不等同于严格阅读模式**。旧项目仍可从原有工具进入；新手稿保存在本机 `.inkecho-data/studio.sqlite3`，备份时连同原文和数据目录一并保存，勿用旧项目备份覆盖新版手稿。
 
-复制配置模板：
+## 连接模型（可选）
 
-```bash
-cp .env.example .env
-```
+复制 `.env.example` 为 `.env`。模型默认使用本地 Ollama；也支持 OpenAI、Azure 和 OpenAI-compatible 服务。请在本机配置密钥，不要提交到 GitHub。
 
-### 本地 Ollama
+**本地 Ollama**
 
 ```dotenv
 INK_ECHO_PROVIDER=ollama
@@ -58,91 +37,39 @@ INK_ECHO_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
 INK_ECHO_OLLAMA_MODEL=qwen3:8b
 ```
 
-### 自定义兼容节点
+替换为已在机器上实际运行的模型名；也可连接 llama.cpp、LM Studio 或 vLLM。
 
-自定义节点使用 Azure OpenAI SDK 兼容协议。`custom_azure` 是当前配置的内部兼容标识，界面统一将它展示为“自定义节点”。
-
-```dotenv
-INK_ECHO_PROVIDER=custom_azure
-INK_ECHO_CUSTOM_AZURE_API_KEY=your_key
-INK_ECHO_CUSTOM_AZURE_ENDPOINT=https://your-endpoint.example/v1
-INK_ECHO_CUSTOM_AZURE_MODEL=your-model
-INK_ECHO_CUSTOM_AZURE_LOGID=your_logid
-```
-
-也可以选择 `openai`、`azure` 或 `compatible`。真实密钥、endpoint、logid 和本地小说路径只放在 `.env`，不要提交到 GitHub。
-
-## 小说知识空间
-
-你可以在界面中直接上传小说，也可以通过 `.env` 指定默认原文：
+**OpenRouter 免费路由（可选，需自己的授权 key）**
 
 ```dotenv
-INK_ECHO_SOURCE_NAME=蛊真人
-INK_ECHO_SOURCE_FILE=/absolute/path/to/novel.txt
+INK_ECHO_PROVIDER=compatible
+INK_ECHO_COMPATIBLE_BASE_URL=https://openrouter.ai/api/v1
+INK_ECHO_COMPATIBLE_MODEL=openrouter/free
+INK_ECHO_COMPATIBLE_API_KEY=your_authorized_key
 ```
 
-解析完成后，建议按以下顺序使用：
+从 [OpenRouter 官方账户](https://openrouter.ai/settings/keys) 创建自己的 key。免费路由受可用性与配额限制，不添加付费 fallback。小模型能连通不等于能可靠理解剧情。正式问答建议从 4B 以上模型起步，并验证时序、归属与引用；复杂创作或长篇推理优先更强模型。远程模型会接收当前任务所需的文本，请仅在接受该数据边界时使用。详见[官方免费模型说明](https://openrouter.ai/docs/guides/routing/routers/free-router)。
 
-1. 在“原作资料”确认章节识别和原文片段；
-2. 在“空间记忆”先运行小样本审查；
-3. 通过审查后，再启动全文记忆构建；
-4. 回到“工作台”进行内容问答或续写。
+## 设计原则
 
-## 记忆构建逻辑
+- **原作与创作分离**：独立作品空间，原文只读，创作属于作者自己的稿件。
+- **证据与阅读边界**：以章节、原文片段和版本作为依据；区分原作陈述、合理推断和未知。引用标题本身不是语义正确性的证明。
+- **局部、增量记忆**：原文直接可检索，已存在结构化抽取、审查、checkpoint 和关联检索机制；全文构建按连续窗口处理而非截断章节预览；语义提取是否完整仍需评估。新版书桌目前使用前缀范围内的词面召回与原文，不宣称已经实现完整的角色知识图、状态演算或任意长篇推理。
+- **本地优先**：本机原文、项目和派生数据位于私有数据目录。远程调用只发送当前任务所需上下文，勿上传密钥或未经授权的内容。
 
-InkEcho 的记忆层参考 EcphoryRAG / Mem0 的增量记忆思路，但实现直接维护在本仓库：
+进阶原作记忆版本、后台构建与历史项目交接见 [架构说明](docs/ECPHORY_MEMORY_ARCHITECTURE.md) 和 [docs/](docs/)。
 
-1. 将章节拆成带编号的原文证据片段；
-2. 模型只生成原子事实并选择证据编号；
-3. 本地校验实体、类别、时间边界和逐字证据；
-4. 通过独立审查后写入章节 checkpoint；
-5. 以实体、关系、时间和多信号召回支持问答与续写。
+## 开发
 
-记忆不会把变化中的知识压成单一最终值。例如某项排名前后不同，系统会保留不同章节的事实，并在续写时按当前章节截止点过滤未来信息。记忆构建页面默认显示模型 memory，规则索引默认收起；每次模型调用都会更新输入 / 输出 / 总 token、token per minute、已用时间、预计总 token、剩余 token 和预计完成时间。
-
-小样本 harness：
-
-```bash
-python3 scripts/memory_extraction_harness.py --dry-run
-python3 scripts/memory_extraction_harness.py
-```
-
-评估报告和架构说明位于 [`docs/`](docs/)。中间产物只写入 `.inkecho-data/`。
-
-## 代码结构
-
-```text
-.
-├── server.py                 # HTTP API、上传解析、模型适配和静态资源入口
-├── inkecho/                  # 后端领域模块
-│   ├── memory_extraction.py  # 提示词、证据校验和审查规则
-│   ├── reviewed_memory_pipeline.py
-│   └── ecphory_memory.py     # 持久化记忆和多信号召回
-├── frontend/                 # index.html / app.js / styles.css
-├── tests/                    # 后端、前端契约和记忆算法测试
-├── scripts/                  # 小样本 harness、评估和审计工具
-├── docs/                     # 架构、评估和交接文档
-├── evals/                    # 可复现的评估数据集
-└── assets/                   # README 和产品使用的静态素材
-```
-
-## 验证
+`server.py` 为本地 HTTP 入口，`inkecho/` 包含解析、证据与记忆逻辑，`frontend/` 为浏览器资源。开发时遵循 [AGENTS.md](AGENTS.md)。
 
 ```bash
 node --check frontend/app.js
-python3 -m py_compile server.py inkecho/*.py tests/*.py
-python3 -m unittest discover -s tests -p 'test_*.py'
-git diff --check
+python -m unittest discover -s tests -p 'test_*.py'
 ```
 
-GitHub Actions 会运行同一套测试、HTTP smoke test 和前端语法检查。
-
-## 数据边界
-
-- `.env`、`.inkecho-data/`、本地小说原文和运行日志不会提交。
-- 远程模型只接收完成当前任务所需的有限原文片段和上下文，不接收完整小说文件。
-- 原作依据、模型 memory、规则索引和用户手动笔记在产品中保持可区分。
+测试只是工程门禁，实际质量需在有许可的故事、清楚的阅读边界和真实创作流程下评估。公开示例为原创；不要将真实小说、用户稿件或运行日志提交到仓库。
 
 ## License
 
-License 待项目稳定后确定。
+代码许可证待项目所有者确定。使用第三方作品须遵守其权利与许可。
