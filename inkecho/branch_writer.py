@@ -114,6 +114,27 @@ def _source_caption(source):
     return {"章节": source["title"],"原文位置":source["offset"],"正文":source["quote"]}
 
 
+def _exact_source(ch, offset, quote):
+    end = offset + len(quote)
+    return {"span_id":f"{ch.id}:{offset}:{end}","chapter_id":ch.id,"title":ch.title,
+            "offset":offset,"end":end,"quote":quote}
+
+
+def _presented_sources(book, current, sources, tail_offset, tail, selection, selected_offset):
+    # The reference panel must match the text actually supplied to the model,
+    # not the intermediate retrieval candidates that happened to be dropped.
+    rows = list(sources)
+    if tail:
+        rows.append(_exact_source(current,tail_offset,tail))
+    if selection:
+        pos = current.text.find(selection) if selected_offset is None else selected_offset
+        if not any(s["chapter_id"] == current.id and s["offset"] <= pos and s["end"] >= pos+len(selection) for s in rows):
+            rows.append(_exact_source(current,pos,selection))
+    by_id = {s["span_id"]:s for s in rows}
+    by_chapter = {c.id:c.ordinal for c in book.chapters[:current.ordinal]}
+    return [{**s,"label":f"S{i}"} for i,s in enumerate(sorted(by_id.values(),key=lambda s:(by_chapter[s["chapter_id"]],s["offset"])),1)]
+
+
 def prepare_branch_messages(book, params, draft=None, history=()):
     """Matched-budget, one-model-call candidate. Baseline validator remains the gate."""
     # Preserve source revision, exact selection and branch binding validation;
@@ -152,6 +173,7 @@ def prepare_branch_messages(book, params, draft=None, history=()):
         target["此前原作相关片段"] = [_source_caption(s) for s in context]
         if selection:
             target["选段（作者明确指定的修改材料，非必须重复）"] = selection
+        sources = _presented_sources(book,current,context,offset,tail,selection,params.get("selected_offset"))
 
     # Previous assistant replies are disposable proposals, not accepted facts.
     # Only replay the last proposal as an object of a clearly requested revision.

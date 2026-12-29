@@ -377,6 +377,8 @@ def read_novel_registry() -> list[dict[str, Any]]:
             "bytes": max(0, int(item.get("bytes") or 0)),
             "created_at": float(item.get("created_at") or 0),
             "updated_at": float(item.get("updated_at") or 0),
+            # Keep old chapter coordinates stable when updating the application.
+            "parser_version": 2 if item.get("parser_version") == 2 else 1,
         }
         if isinstance(item.get("status_snapshot"), dict):
             normalized_item["status_snapshot"] = item["status_snapshot"]
@@ -1095,6 +1097,21 @@ def normalize_source_heading_line(raw_line: str) -> str:
     return line
 
 
+def normalize_import_heading_line(raw_line: str, parser_version: int = 1) -> str:
+    """Reject ambiguous numbered prose without moving existing book anchors.
+
+    A plain-text line such as '三、四天后再作打算。接着他说：…' can
+    be a wrapped sentence, not a chapter. Explicit Markdown headings and
+    第…章/回 markers retain their original handling. Old imports retain v1.
+    """
+    if parser_version >= 2 and not re.match(r"^\s*#{1,6}\s+", raw_line):
+        line = raw_line.strip()
+        numbered = re.match(r"^[一二三四五六七八九十百千万零〇两0-9]+\s*[、.．]\s*(.+)$", line)
+        if numbered and re.search(r"[。！？!?；;「」『』“”]", numbered.group(1)):
+            return line
+    return normalize_source_heading_line(raw_line)
+
+
 def source_file_path(space_id: str = "") -> Path | None:
     """Resolve a configured or uploaded local novel file without exposing its path."""
     normalized_space_id = str(space_id or "").strip()
@@ -1248,6 +1265,9 @@ def upload_novel_space(payload: dict[str, Any], progress_callback: Any = None) -
         "bytes": len(text.encode("utf-8")),
         "created_at": now,
         "updated_at": now,
+        # A new import gets the more conservative heading parser; replacing
+        # a book deliberately retains its coordinate system.
+        "parser_version": (replace_target.get("parser_version", 1) if replace_existing else 2),
     }
     try:
         temporary_path.write_text(text, encoding="utf-8")
@@ -1972,7 +1992,7 @@ def promote_reviewed_memory(payload: dict[str, Any]) -> dict[str, Any]:
     return {**promoted, **reviewed_memory_status(space_id)}
 
 
-def build_source_chunks(text: str) -> list[dict[str, str]]:
+def build_source_chunks(text: str, parser_version: int = 1) -> list[dict[str, str]]:
     """Split a long novel into titled, bounded chunks for lightweight retrieval."""
     chunks: list[dict[str, str]] = []
     heading = "作品开篇"
@@ -2008,7 +2028,7 @@ def build_source_chunks(text: str) -> list[dict[str, str]]:
         buffer.clear()
 
     for raw_line in text.splitlines():
-        line = normalize_source_heading_line(raw_line) if len(raw_line) <= 350 else raw_line.strip()
+        line = normalize_import_heading_line(raw_line, parser_version) if len(raw_line) <= 350 else raw_line.strip()
         if not line:
             continue
         match = SOURCE_HEADING_RE.match(line) if len(raw_line) <= 350 else None
@@ -2136,7 +2156,8 @@ def source_chunks(space_id: str = "") -> list[dict[str, str]]:
             _source_cache_by_space.pop(normalized_space_id, None)
             _source_search_cache.clear()
             return []
-        chunks = build_source_chunks(text)
+        entry = novel_space_entry(normalized_space_id)
+        chunks = build_source_chunks(text, (entry or {}).get("parser_version", 1))
         cached = {
             "schema_version": SOURCE_INDEX_SCHEMA_VERSION,
             "path": cache_key,
@@ -4425,9 +4446,9 @@ def static_asset_path(request_path: str) -> Path | None:
 
 
 @lru_cache(maxsize=3)
-def _studio_book_cached(space_id, path, signature):
+def _studio_book_cached(space_id, path, signature, parser_version=1):
     def heading(raw):
-        line = normalize_source_heading_line(raw)
+        line = normalize_import_heading_line(raw, parser_version)
         if not SOURCE_HEADING_RE.fullmatch(line):
             return None
         if SOURCE_VOLUME_RE.fullmatch(line):
@@ -4451,14 +4472,16 @@ def studio_book(space_id):
     if space_id != DEFAULT_SOURCE_ID and not path.resolve().is_relative_to(novel_space_root()):
         raise ValueError("原文文件不在作品库内")
     stat = path.stat()
-    return _studio_book_cached(space_id, path, (stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size))
+    entry = novel_space_entry(space_id)
+    return _studio_book_cached(space_id, path, (stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size),
+                               (entry or {}).get("parser_version", 1))
 
 
 def studio_store():
     return studio.Manuscripts(novel_space_root() / "studio.sqlite3")
 
 
-def studio_endpoint(path, data, verb):
+def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=None):
     book = studio_book(data.get("novel_space_id"))
     store = studio_store()
     if verb == "GET" and path == "book":
@@ -4480,6 +4503,8 @@ def studio_endpoint(path, data, verb):
         raise ValueError("未知的书桌操作")
     book.check_revision(data.get("source_revision"))
     draft = store.get(book,data.get("draft_id")) if data.get("draft_id") else None
+    if draft and data.get("expected_revision") is not None and draft["revision"] != data["expected_revision"]:
+        raise studio.Conflict("稿件已在其他页面修改，请刷新后重试")
     settings = configured_provider_settings(data)
     scope = studio.conversation_scope(book,data,draft,settings.provider,settings.model)
     # Keep the existing default stable until a matched-model quality comparison.
@@ -4489,7 +4514,7 @@ def studio_endpoint(path, data, verb):
         scope = (*scope, read_policy)
     candidate = write_policy == branch_writer.POLICY
     if candidate:
-        scope = (*scope, branch_writer.POLICY)
+        scope = (*scope, write_policy)
     conversation_id, history = studio.conversations.begin(data.get("conversation_id"),scope)
     try:
         prepare = branch_writer.prepare_branch_messages if candidate else studio.prepare
@@ -4512,20 +4537,57 @@ def studio_endpoint(path, data, verb):
             truncated = False
             model_invoked = False
         elif messages:
-            response = build_client(settings).chat.completions.create(
-                model=settings.model, messages=messages, max_tokens=generation_budget(settings, 900), stream=False)
-            answer = extract_text_content(response.choices[0].message.content if response.choices else "").strip()
+            # The transport may vary, but validation, evidence, history and final
+            # citations always come from this same scoped request.
+            streaming = emit is not None and env("INK_ECHO_STUDIO_STREAM", "1").lower() not in {"0","false","off"}
+            if emit is not None:
+                emit({"type":"start","provider":settings.provider,"model":settings.model})
+            # Studio generation is never automatically repeated after a timeout
+            # or a dropped stream; a prior upstream request may still be running.
+            client = build_client(settings).with_options(max_retries=0)
+            if upstream is not None:
+                upstream["client"] = client
+            response = client.chat.completions.create(
+                model=settings.model, messages=messages, max_tokens=generation_budget(settings, 900), stream=streaming)
+            if streaming:
+                if upstream is not None:
+                    upstream["response"] = response
+                try:
+                    parts = []
+                    deltas = ResponseDeltaIterator(response)
+                    if cancelled is not None and cancelled.is_set():
+                        raise ValueError("生成已停止")
+                    for delta in deltas:
+                        parts.append(delta)
+                        emit({"type":"delta","delta":delta})
+                    if deltas.finish_reason not in {"stop","length"}:
+                        raise ValueError("模型流式响应未正常结束；没有保存这次生成")
+                    answer = "".join(parts).strip()
+                    truncated = deltas.truncated
+                finally:
+                    if upstream is not None:
+                        upstream.pop("response", None)
+                    response.close()
+            else:
+                answer = extract_text_content(response.choices[0].message.content if response.choices else "").strip()
+                truncated = completion_was_truncated(response)
             if not answer:
                 raise ValueError("模型没有返回正文，请重试")
-            truncated = completion_was_truncated(response)
             model_invoked = True
+        if cancelled is not None and cancelled.is_set():
+            raise ValueError("生成已停止")
+        # Cross-window edits or source replacement during slow generation must
+        # never attach a late result to the newly visible manuscript.
+        studio_book(book.id).check_revision(book.revision)
+        if draft and store.get(book,draft["id"])["revision"] != draft["revision"]:
+            raise studio.Conflict("稿件已在其他页面修改，请刷新后重试")
         result = {"answer":answer,"provider":settings.provider,"model":settings.model,
                   "conversation_id":conversation_id,
                   "source_revision":book.revision,"chapter_id":data["chapter_id"],
                   "visible_until":studio.read_boundary(book.chapter(data["chapter_id"]),data,draft),
                   "truncated":truncated,"model_invoked":model_invoked, **studio.citation_result(answer,sources)}
         if candidate:
-            result["write_policy"] = branch_writer.POLICY
+            result["write_policy"] = write_policy
         if read_policy in (studio.DIVERSE_PREFIX_POLICY, studio.CHAPTER_ANCHOR_POLICY):
             result["read_policy"] = read_policy
         if not model_invoked:
@@ -5030,12 +5092,14 @@ class InkEchoHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path not in {"/api/studio/draft", "/api/studio/ask", "/api/chat", "/api/chat/stream", "/api/probe", "/api/summarize", "/api/source/search", "/api/source/summarize", "/api/novels/upload", "/api/novels/upload-cancel", "/api/novels/remove", "/api/novels/rename", "/api/novels/memory", "/api/novels/memory/preview", "/api/novels/knowledge", "/api/novels/reviewed-memory/start", "/api/novels/reviewed-memory/cancel", "/api/novels/reviewed-memory/promote"}:
+        if path not in {"/api/studio/draft", "/api/studio/ask", "/api/studio/ask/stream", "/api/chat", "/api/chat/stream", "/api/probe", "/api/summarize", "/api/source/search", "/api/source/summarize", "/api/novels/upload", "/api/novels/upload-cancel", "/api/novels/remove", "/api/novels/rename", "/api/novels/memory", "/api/novels/memory/preview", "/api/novels/knowledge", "/api/novels/reviewed-memory/start", "/api/novels/reviewed-memory/cancel", "/api/novels/reviewed-memory/promote"}:
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
         try:
             payload = self.read_payload(MAX_UPLOAD_BODY_BYTES if path == "/api/novels/upload" else MAX_BODY_BYTES)
-            if path in {"/api/studio/draft","/api/studio/ask"}:
+            if path == "/api/studio/ask/stream":
+                self.studio_stream_response(payload)
+            elif path in {"/api/studio/draft","/api/studio/ask"}:
                 self.send_json({"ok": True, **studio_endpoint(path.rsplit("/",1)[1],payload,"POST")})
             elif path == "/api/novels/upload":
                 if payload.get("async"):
@@ -5178,6 +5242,77 @@ class InkEchoHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             raise ValueError("请求格式不合法")
         return payload
+
+    def studio_stream_response(self, payload: dict[str, Any]) -> None:
+        """SSE transport for the same Studio endpoint, including cancellation
+        detection while an upstream model is still thinking without text."""
+        from queue import Queue, Empty
+        from threading import Event
+
+        events = Queue()
+        cancelled = Event()
+        upstream = {}
+
+        def emit(event):
+            if cancelled.is_set():
+                raise ValueError("生成已停止")
+            events.put(event)
+
+        def produce():
+            try:
+                result = studio_endpoint("ask", payload, "POST", emit=emit,
+                                         cancelled=cancelled, upstream=upstream)
+                emit({"type":"done", **result})
+            except Exception as exc:  # noqa: BLE001
+                if not cancelled.is_set():
+                    print(f"[InkEcho] studio stream failed: {type(exc).__name__}")
+                    events.put({"type":"error","error":public_error(exc)})
+            finally:
+                client = upstream.pop("client", None)
+                if client is not None:
+                    try:
+                        client.close()
+                    except Exception:
+                        pass
+                events.put(None)
+
+        self._response_started = True
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_security_headers()
+        self.end_headers()
+        self.close_connection = True
+        Thread(target=produce, daemon=True).start()
+        try:
+            # Heartbeats are not text. They give a closed client a chance to be
+            # detected even before the provider emits the first visible token.
+            while True:
+                try:
+                    event = events.get(timeout=1.5)
+                except Empty:
+                    event = {"type":"heartbeat"}
+                if event is None:
+                    break
+                self.send_event(event)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            cancelled.set()
+            response, client = upstream.get("response"), upstream.get("client")
+            if response is not None or client is not None:
+                # A provider blocked on its next token can usually be released
+                # by closing its connection, but remote cancellation is best effort.
+                def close_upstream():
+                    for resource in (response, client):
+                        if resource is not None:
+                            try:
+                                resource.close()
+                            except Exception:
+                                pass
+                Thread(target=close_upstream, daemon=True).start()
 
     def stream_response(self, payload: dict[str, Any]) -> None:
         settings, deltas = stream_chat(payload)

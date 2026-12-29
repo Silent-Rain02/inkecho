@@ -146,3 +146,18 @@ body[data-workspace-view=home] .toast{display:none;}
   #folio .f-layout.with-echo{padding-bottom:min(55dvh,490px);}
   #folio .f-paperbar:has(.f-outline){gap:7px;}
 }
+
+#folio .f-manuscript-origin{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;border-bottom:1px solid var(--folio-line);margin:-14px 0 20px;padding:0 0 8px}
+#folio .f-manuscript-origin button{font-size:13px;text-align:left;white-space:normal;min-height:32px;color:var(--folio-green)}
+#folio .f-manuscript-origin small{font-size:12px;color:var(--folio-muted)}
+#folio .f-paper-dialog{width:min(670px,94vw);max-height:80dvh;padding:0;overflow:hidden;box-sizing:border-box;background:var(--folio-sheet);color:var(--folio-ink)}
+#folio .f-paper-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid var(--folio-line)}
+#folio .f-paper-dialog header h2{font-size:19px;margin:0}
+#folio .f-peek-body{padding:18px clamp(15px,4vw,44px);max-height:65dvh;overflow:auto;overscroll-behavior:contain}
+#folio .f-peek-bound{margin-top:16px;border-top:1px dashed #88a791;padding-top:12px;color:var(--folio-green);font-size:13px}
+#folio .f-copy-text{height:45dvh;margin-top:12px}
+#folio .f-candidate .f-sources{margin:9px 0}
+
+#folio .f-stop{font-size:15px!important}
+#folio #f-stream-answer,#folio #f-stream-candidate{white-space:pre-wrap;overflow-wrap:anywhere}
+#folio #f-stream-candidate:empty{min-height:2em}

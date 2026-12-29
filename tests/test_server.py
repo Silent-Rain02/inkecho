@@ -690,6 +690,13 @@ class ServerConfigTests(unittest.TestCase):
         self.assertIn("第1章：归途", titles)
         self.assertIn("第2卷：Night · 第1章", titles)
 
+    def test_new_import_does_not_consume_numbered_prose_as_heading(self) -> None:
+        source = "第一回：旅店\n天还未亮。\n一、旧纸\n他看了一眼。\n三、两天后再作打算。想定主意，便对车夫说：『你且\n等一等。』\n第二回：来客\n客人走近。"
+        chunks = build_source_chunks(source, parser_version=2)
+        self.assertEqual(list(dict.fromkeys(chunk["title"] for chunk in chunks)), ["第一回：旅店", "第1章：旧纸", "第二回：来客"])
+        self.assertTrue(any("三、两天后再作打算。" in chunk["text"] for chunk in chunks))
+        self.assertTrue(any(chunk["title"].startswith("第3章：") for chunk in build_source_chunks(source)))
+
     def test_source_parser_keeps_special_opening_and_closing_sections_separate(self) -> None:
         chunks = build_source_chunks(
             "楔子：旧日\n故事从一场梦开始。\n\n第一章：新局\n主角推开了门。\n\nEpilogue: After the storm\n多年以后，所有人再次相逢。\n\nInterlude\n一封信被重新打开。"
@@ -3366,6 +3373,63 @@ class ServerConfigTests(unittest.TestCase):
                 "messages": [{"role": "user", "content": "回答"}],
             })
         self.assertTrue(truncated)
+
+    def test_studio_stream_shares_scoped_prompt_and_requires_terminal_reason(self) -> None:
+        source = "铜匣钥匙藏在灯台下。"
+        book = server.studio.Book("stream-test", "rev", (
+            server.studio.Chapter("first", "第一章", 1, source + "隐页暗号"),
+            server.studio.Chapter("later", "第二章", 2, "后章暗号"),
+        ))
+        payload = {"novel_space_id":book.id, "source_revision":book.revision,
+                   "chapter_id":"first", "visible_until":len(source),
+                   "mode":"ask", "question":"铜匣钥匙在哪里？"}
+        answer, calls, incomplete, retry_options = "钥匙在灯台下。[S1]", [], [False], []
+
+        class Stream:
+            def __iter__(self):
+                yield SimpleNamespace(choices=[SimpleNamespace(
+                    finish_reason=None, delta=SimpleNamespace(content=answer[:4]))])
+                yield SimpleNamespace(choices=[SimpleNamespace(
+                    finish_reason=None if incomplete[0] else "stop",
+                    delta=SimpleNamespace(content=answer[4:]))])
+            def close(self):
+                pass
+
+        def create(**kwargs):
+            calls.append(kwargs)
+            return Stream() if kwargs["stream"] else SimpleNamespace(choices=[
+                SimpleNamespace(message=SimpleNamespace(content=answer), finish_reason="stop")])
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        client.with_options = lambda **options: retry_options.append(options) or client
+        settings = SimpleNamespace(provider="ollama", model="mock")
+        with tempfile.TemporaryDirectory() as folder, patch("server.studio_book", return_value=book), \
+                patch("server.studio_store", return_value=server.studio.Manuscripts(Path(folder)/"drafts.sqlite")), \
+                patch("server.studio.conversations", server.studio.Conversations()), \
+                patch("server.configured_provider_settings", return_value=settings), \
+                patch("server.build_client", return_value=client), \
+                patch.dict(os.environ, {"INK_ECHO_STUDIO_STREAM":"1",
+                                       "INK_ECHO_READ_POLICY":server.studio.CHAPTER_ANCHOR_POLICY}):
+            normal = server.studio_endpoint("ask", payload, "POST")
+            events = []
+            streamed = server.studio_endpoint("ask", payload, "POST", emit=events.append)
+            self.assertEqual(calls[0]["messages"], calls[1]["messages"])
+            self.assertNotIn("隐页暗号", str(calls[1]["messages"]))
+            self.assertNotIn("后章暗号", str(calls[1]["messages"]))
+            self.assertEqual(streamed["sources"], normal["sources"])
+            self.assertEqual("".join(e["delta"] for e in events if e["type"] == "delta"), answer)
+            self.assertTrue(streamed["sources"][0]["cited"])
+
+            incomplete[0] = True
+            broken = {**payload, "conversation_id":streamed["conversation_id"],
+                      "question":"铜匣钥匙在哪里，失败测试？"}
+            with self.assertRaisesRegex(ValueError, "未正常结束"):
+                server.studio_endpoint("ask", broken, "POST", emit=lambda _: None)
+            incomplete[0] = False
+            server.studio_endpoint("ask", {**payload, "conversation_id":streamed["conversation_id"]},
+                                   "POST", emit=lambda _: None)
+            self.assertNotIn("失败测试", str(calls[-1]["messages"]))
+            self.assertEqual(retry_options, [{"max_retries":0}]*4)
 
     def test_stream_chat_yields_incremental_content_with_selected_model(self) -> None:
         class FakeCompletions:
