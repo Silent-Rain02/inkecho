@@ -1,7 +1,7 @@
 """A chapter-scoped reading room. No prompt is built from browser history or whole-book graphs."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from threading import Lock
+from time import monotonic
 from uuid import uuid4
 
 
@@ -105,6 +107,44 @@ def terms(text):
             else [word[i:i+2] for i in range(len(word)-1)])}
 
 
+# Remove generic question phrasing before testing for a literal topic anchor.
+# This is deliberately a zero-match guard, not a semantic relevance score.
+LEXICAL_BOILERPLATE = re.compile(
+    r"第[一二三四五六七八九十百千万零〇两0-9]+[章节卷回话篇部]|"
+    r"请问|告诉我|能不能|可不可以|是否|是不是|有没有|什么|哪个|哪些|为什么|为何|"
+    r"怎么样|怎么|如何|怎样|多少|几次|几位|哪一|这里|那里|这段|这章|本章|当前|目前|"
+    r"这个|那个|这些|那些|关于|原文|小说|作品|内容|里面|之前|后面|后来|"
+    r"提到|写了|说了|发生了|发生|具体|到底|究竟|情况|问题|知道|解释|一下|"
+    r"他们|她们|它们|咱们|我们|你们|他的|她的|它的|我的|你的|是谁|什么人|什么字"
+)
+ENGLISH_STOP_TERMS = set(
+    "a an the to in of on for at by as and or but i we you he she it they this that those these "
+    "is was are were be been being do does did have has had will would could can may should "
+    "what where when which who whom why how there here please tell me about book chapter story text novel".split()
+)
+
+
+def meaningful_terms(text):
+    cleaned = LEXICAL_BOILERPLATE.sub(" ", text.casefold())
+    return {
+        t for t in terms(cleaned)
+        if (t.isascii() and len(t)>1 and t not in ENGLISH_STOP_TERMS) or (
+            not t.isascii() and len(t)>1 and not all(c in "的是有在了为与和及由之其吗呢啊吧么" for c in t))
+    }
+
+
+def broad_reading_request(text):
+    """A broad recap or interpretation request needs no named entity."""
+    stripped = text.strip().casefold()
+    # Exact patterns protect overview questions without waiving the guard
+    # for a missing specifically named topic.
+    return bool(re.fullmatch(
+        r"(?:请|帮我|请帮我)?\s*(?:(?:概括|总结|梳理|概述|分析|评价)(?:一下)?(?:本章|这章|这一章|本段|这段|目前|当前|这里)(?:的)?(?:情节|剧情|内容|主题|人物|写法|文风)?|"
+        r"(?:本章|这章|这一章|本段|这段|目前|当前|这里)(?:发生了什么|讲了什么|写了什么|的主旨是什么|的主题是什么)|"
+        r"(?:summarize|recap|give an overview of) (?:the|this|current) (?:chapter|section|passage))"
+        r"[。！？?!.\s]*", stripped))
+
+
 def read_boundary(chapter, params, draft=None):
     upto = params.get("visible_until", len(chapter.text))
     if type(upto) is not int or not 0 <= upto <= len(chapter.text):
@@ -114,7 +154,7 @@ def read_boundary(chapter, params, draft=None):
     return upto
 
 
-def prepare(book, params, draft=None):
+def prepare(book, params, draft=None, history=()):
     book.check_revision(params.get("source_revision"))
     current = book.chapter(params.get("chapter_id"))
     mode, question = params.get("mode"), params.get("question")
@@ -135,6 +175,10 @@ def prepare(book, params, draft=None):
     if draft and draft["chapter_id"] != current.id:
         raise ValueError("草稿锚定在其他章节")
     query = terms(question + " " + selection[:250])
+    previous_query = terms(" ".join(turn[0][:800] for turn in history)) - query
+    anchors = meaningful_terms(question)
+    historical_anchors = meaningful_terms(" ".join(turn[0][:800] for turn in history))
+    lexical_match = False
     # Only the prefix is ever enumerated; inaccessible chapters cannot influence rankings.
     # A small stable heap bounds retrieval memory even for a very long book.
     heap, seq = [], 0
@@ -143,7 +187,11 @@ def prepare(book, params, draft=None):
         for off, quote in segments(body):
             if not quote.strip():
                 continue
-            score = len(query & terms(quote)) + (1.3 if chap.id == current.id else 0)
+            quote_terms = terms(quote)
+            if anchors & quote_terms or historical_anchors & quote_terms:
+                lexical_match = True
+            score = (len(query & quote_terms) + min(4.0, 0.35*len(previous_query & quote_terms))
+                     + (1.3 if chap.id == current.id else 0))
             if mode == "write" and chap.id == current.id and off+len(quote) == len(body):
                 score += 6
             seq += 1
@@ -152,6 +200,10 @@ def prepare(book, params, draft=None):
                 heapq.heappush(heap, item)
             elif item > heap[0]:
                 heapq.heapreplace(heap, item)
+    if mode == "ask" and not selection and not lexical_match and not broad_reading_request(question):
+        # No current literal topic or established conversational anchor in the
+        # accessible prefix. Do not promote recent but unrelated text as evidence.
+        return [], []
     chosen = []
     if selection:
         chosen.append((current.ordinal, pos, selection))
@@ -177,21 +229,122 @@ def prepare(book, params, draft=None):
               "原文片段": [{"编号": s["label"], "章节": s["title"], "内容": s["quote"]} for s in sources]}
     if mode == "write" and draft and upto >= (draft["visible_until"] if draft.get("visible_until") is not None else len(current.text)):
         inputs["本分支已保存稿件末段"] = draft["text"][-9000:]
-    return [{"role":"system","content":system},{"role":"user","content":json.dumps(inputs,ensure_ascii=False)}], sources
+    messages = [{"role":"system","content":system}]
+    if history:
+        messages[0]["content"] += (
+            "前几轮的问答只帮助理解本轮的省略指代，并非核实过的原作依据。"
+            "本轮引用编号由最后一条消息重新分配；不要沿用旧编号。"
+            "如果当前原文和之前回答不同，直接纠正。"
+            "此前的续写回复也只是建议，除非实际保存在当前稿件，否则不能假设它已经成为分支事实。")
+        for prior_question, prior_answer in history:
+            messages.extend(({"role":"user","content":prior_question},
+                             {"role":"assistant","content":strip_citation_labels(prior_answer)}))
+    messages.append({"role":"user","content":json.dumps(inputs,ensure_ascii=False)})
+    return messages, sources
+
+
+CITATION_GROUP = r"S[0-9]+(?:\s*[,，、;；]\s*S[0-9]+)*"
+CITATION_PATTERNS = tuple(
+    re.compile(re.escape(opening) + r"\s*(" + CITATION_GROUP + r")\s*" + re.escape(closing))
+    for opening, closing in (("[", "]"), ("(", ")"), ("（", "）"), ("【", "】"), ("［", "］"))
+)
+
+
+def strip_citation_labels(text):
+    for pattern in CITATION_PATTERNS:
+        text = pattern.sub("", text)
+    return text
 
 
 def citation_result(answer, sources):
-    # Only recognize explicit, delimited references, including common Chinese
-    # punctuation. A label's presence does not prove the surrounding claim.
-    group = r"S[0-9]+(?:\s*[,，、;；]\s*S[0-9]+)*"
-    labels = set()
-    for opening, closing in (("[", "]"), ("(", ")"), ("（", "）"), ("【", "】"), ("［", "］")):
-        pattern = re.escape(opening) + r"\s*(" + group + r")\s*" + re.escape(closing)
-        for match in re.findall(pattern, answer):
-            labels.update(re.findall(r"S[0-9]+", match))
+    # Label presence is not evidence of the surrounding claim's truth.
+    labels = {label for pattern in CITATION_PATTERNS for group in pattern.findall(answer)
+              for label in re.findall(r"S[0-9]+", group)}
     valid = {s["label"] for s in sources}
     return {"sources": [{**s,"cited": s["label"] in labels} for s in sources],
             "unknown_citations": sorted(labels - valid), "semantic_support": "not_checked"}
+
+
+def conversation_scope(book, params, draft, provider, model):
+    """Bind the dialogue to the exact evidence snapshot and accepted manuscript.
+
+    Also separate model settings: a prior locally processed turn is not sent
+    remotely merely because a user changed models between messages.
+    """
+    current = book.chapter(params.get("chapter_id"))
+    selection = params.get("selected_text") or ""
+    if not isinstance(selection, str) or len(selection) > 4500:
+        raise ValueError("选段过长，请缩短后再试")
+    if draft and draft["chapter_id"] != current.id:
+        raise ValueError("草稿锚定在其他章节")
+    return (book.id, book.revision, current.id, read_boundary(current,params,draft),
+            params.get("mode"), draft["id"] if draft else None,
+            draft["revision"] if draft else None, sha256(selection.encode()).hexdigest(),
+            params.get("selected_offset") if selection else None, provider, model)
+
+
+class Conversations:
+    """Short-lived, bounded, process-local dialogue. The browser cannot inject turns."""
+    TTL_SECONDS = 3600
+    MAX_SESSIONS = 96
+    MAX_TURNS = 3
+
+    def __init__(self):
+        self._lock = Lock()
+        self._items = OrderedDict()
+
+    def begin(self, key, scope):
+        now = monotonic()
+        with self._lock:
+            expired = [k for k,v in self._items.items()
+                       if not v["busy"] and now-v["updated"] >= self.TTL_SECONDS]
+            for k in expired:
+                self._items.pop(k)
+            item = self._items.get(key) if isinstance(key,str) else None
+            if item is not None and item["scope"] == scope:
+                if item["busy"]:
+                    raise Conflict("上一条消息还在回复，请稍后再试")
+            else:
+                if len(self._items) >= self.MAX_SESSIONS:
+                    oldest = next((k for k,v in self._items.items() if not v["busy"]),None)
+                    if oldest is None:
+                        raise Conflict("正在处理其他对话，请稍后再试")
+                    self._items.pop(oldest)
+                key = uuid4().hex
+                item = self._items[key] = {"scope":scope,"turns":[],"busy":False,"updated":now}
+            self._items.move_to_end(key)
+            item["busy"] = True
+            item["updated"] = now
+            return key, tuple(item["turns"])
+
+    @staticmethod
+    def _bound(text, limit):
+        if len(text) <= limit:
+            return text
+        # Retain opening and most recent portion without suggesting continuity.
+        marker = "\n[中间略去]\n"
+        head = limit // 3
+        return text[:head] + marker + text[-(limit-head-len(marker)):]
+
+    def finish(self, key, question=None, answer=None):
+        with self._lock:
+            item = self._items.get(key)
+            if not item:
+                return  # the source may have been deleted during the request
+            item["busy"] = False
+            item["updated"] = monotonic()
+            if isinstance(question,str) and isinstance(answer,str):
+                # Up to 3 x (800 + 1600) = 7,200 Unicode chars in replay.
+                item["turns"] = (item["turns"] + [(self._bound(question,800),self._bound(answer,1600))])[-self.MAX_TURNS:]
+            self._items.move_to_end(key)
+
+    def remove_space(self, space):
+        with self._lock:
+            for key in [key for key,value in self._items.items() if value["scope"][0] == space]:
+                self._items.pop(key)
+
+
+conversations = Conversations()
 
 
 class Manuscripts:

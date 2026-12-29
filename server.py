@@ -552,6 +552,7 @@ def delete_novel_space(space_id: str) -> dict[str, Any]:
     invalidate_source_index_cache(normalized)
     delete_reviewed_memory_state(normalized)
     studio_store().remove_space(normalized)
+    studio.conversations.remove_space(normalized)
     _studio_book_cached.cache_clear()
     return {
         "id": normalized,
@@ -4479,17 +4480,35 @@ def studio_endpoint(path, data, verb):
         raise ValueError("未知的书桌操作")
     book.check_revision(data.get("source_revision"))
     draft = store.get(book,data.get("draft_id")) if data.get("draft_id") else None
-    messages, sources = studio.prepare(book,data,draft)
     settings = configured_provider_settings(data)
-    response = build_client(settings).chat.completions.create(
-        model=settings.model, messages=messages, max_tokens=generation_budget(settings, 900), stream=False)
-    answer = extract_text_content(response.choices[0].message.content if response.choices else "").strip()
-    if not answer:
-        raise ValueError("模型没有返回正文，请重试")
-    return {"answer":answer,"provider":settings.provider,"model":settings.model,
-            "source_revision":book.revision,"chapter_id":data["chapter_id"],
-            "visible_until":studio.read_boundary(book.chapter(data["chapter_id"]),data,draft),
-            "truncated":completion_was_truncated(response), **studio.citation_result(answer,sources)}
+    scope = studio.conversation_scope(book,data,draft,settings.provider,settings.model)
+    conversation_id, history = studio.conversations.begin(data.get("conversation_id"),scope)
+    try:
+        messages, sources = studio.prepare(book,data,draft,history=history)
+        if not messages:
+            answer = "当前阅读范围没有检索到与问题明确匹配的原文，暂不能确认。可换用作品中的名称或选段再问。"
+            truncated = False
+            model_invoked = False
+        else:
+            response = build_client(settings).chat.completions.create(
+                model=settings.model, messages=messages, max_tokens=generation_budget(settings, 900), stream=False)
+            answer = extract_text_content(response.choices[0].message.content if response.choices else "").strip()
+            if not answer:
+                raise ValueError("模型没有返回正文，请重试")
+            truncated = completion_was_truncated(response)
+            model_invoked = True
+        result = {"answer":answer,"provider":settings.provider,"model":settings.model,
+                  "conversation_id":conversation_id,
+                  "source_revision":book.revision,"chapter_id":data["chapter_id"],
+                  "visible_until":studio.read_boundary(book.chapter(data["chapter_id"]),data,draft),
+                  "truncated":truncated,"model_invoked":model_invoked, **studio.citation_result(answer,sources)}
+        if not model_invoked:
+            result["reason"] = "no_lexical_match"
+    except Exception:
+        studio.conversations.finish(conversation_id)
+        raise
+    studio.conversations.finish(conversation_id,data["question"] if model_invoked else None,answer if model_invoked else None)
+    return result
 
 
 def build_messages(payload: dict[str, Any]) -> list[dict[str, str]]:

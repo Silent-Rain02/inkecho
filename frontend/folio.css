@@ -80,3 +80,60 @@ body[data-workspace-view=home] .shell>.footer{display:none;}
 body[data-workspace-view=home] .toast{display:none;}
 #folio .f-cite-note{font-size:13px;color:#70482f;margin-top:8px;}
 #folio .f-lastquestion{color:var(--folio-muted);font-size:13px;line-height:1.6;margin:0 0 10px;overflow-wrap:anywhere;max-height:5em;overflow-y:auto;}
+
+/* Reading is the primary surface; conversation feels like a margin note, with
+   a compact composer and a single continuous manuscript, not separate forms. */
+#folio .f-layout.with-echo{grid-template-columns:minmax(0,1fr) minmax(300px,32%);gap:30px;}
+#folio .f-echo{border:1px solid #d2d7cb;border-top:2px solid #416a51;border-radius:5px;padding:0;display:flex;flex-direction:column;height:calc(100dvh - 205px);min-height:420px;max-height:800px;position:sticky;top:14px;background:#f8f7ef;}
+#folio .f-echo-header{display:flex;align-items:flex-start;justify-content:space-between;border-bottom:1px solid #dce0d5;padding:16px 16px 11px;gap:10px;flex:0 0 auto;}
+#folio .f-echo-header h2{font-size:19px;font-weight:600;line-height:1.4;}
+#folio .f-echo-header small{font-size:11px;color:#69766a;}
+#folio .f-chat-menu summary,#folio .f-draft-menu summary{font-size:25px;line-height:1;cursor:pointer;padding:2px 7px;}
+#folio .f-chat-menu summary::after,#folio .f-draft-menu summary::after{content:none;}
+#folio .f-transcript{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:17px 15px;}
+#folio .f-chat-empty{font-size:14px;color:var(--folio-muted);padding:10px 2px;}
+#folio .f-turn{display:flex;flex-direction:column;gap:16px;margin-bottom:23px;}
+#folio .f-userbubble{align-self:flex-end;background:#e1e8dd;color:#253c31;padding:9px 12px;max-width:88%;border-radius:11px 11px 2px 11px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;}
+#folio .f-chatanswer{font-size:15px;line-height:1.75;overflow-wrap:anywhere;}
+#folio .f-chatanswer .f-response{font-family:inherit;font-size:15px;}
+#folio .f-thinking,#folio .f-write-notice{font-size:13px;color:var(--folio-muted);padding:0 3px;}
+#folio button.f-inlinecite{min-height:0;padding:0 3px;margin-left:2px;font-size:11px;line-height:1.5;background:#e6eadf;color:#254f41;border-radius:3px;vertical-align:super;}
+#folio .f-inlinecite:hover{background:#cddbc9;text-decoration:underline;}
+#folio .f-composer{border-top:1px solid #dce0d5;padding:9px 11px 12px;background:#f8f7ef;flex:0 0 auto;}
+#folio .f-compose-line{display:flex;align-items:flex-end;gap:4px;border:1px solid #b3beb0;background:var(--folio-sheet);padding:6px;border-radius:18px;}
+#folio .f-compose-line textarea{border:0;background:transparent;min-height:30px;line-height:1.45;font-size:14px;padding:5px 7px;resize:none;}
+#folio .f-compose-line textarea:focus-visible{outline:none;}
+#folio .f-compose-line:focus-within{outline:2px solid #517e68;outline-offset:2px;}
+#folio button.f-send{flex:0 0 31px;width:31px;height:31px;min-height:31px;line-height:1;padding:0;border-radius:100%;background:#244c40;color:#fff;font-size:22px;}
+#folio button.f-send:hover{background:#173b2e;}#folio button.f-send:disabled{opacity:.4;background:#486053;color:#fff;}
+#folio .f-composer .f-quotearea{display:flex;align-items:flex-start;gap:6px;margin:4px 1px 8px;}
+#folio .f-composer .f-quotearea blockquote{max-height:3.5em;flex:1;overflow:auto;margin:0;}
+#folio .f-chat-error{font-size:12px;color:#813d2e;padding:5px 2px;}
+#folio .f-chat-error button{font-size:12px;}
+#folio .f-editor{font-family:"Iowan Old Style","Palatino Linotype","Songti SC","Noto Serif CJK SC","STSong","SimSun",Georgia,serif;font-size:20px;border:0;padding:0;min-height:150px;line-height:1.95;resize:none;background:transparent;overflow:hidden;}
+#folio .f-editor:focus-visible,#folio .f-candidate-text:focus-visible{outline:2px solid #79917e;outline-offset:5px;}
+#folio .f-draft-title{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;}
+#folio .f-draft-menu{margin-top:9px;}
+#folio .f-editor-tools{border-top:1px solid var(--folio-line);margin-top:27px;padding-top:8px;}
+#folio .f-candidate{padding:9px 13px 11px;border-left:3px solid #88a791;background:#edf3e8;border-radius:0 5px 5px 0;}
+#folio .f-candidate-caption{display:flex;justify-content:space-between;align-items:center;color:#446752;font-size:12px;margin-bottom:8px;}
+#folio .f-candidate-caption button{min-height:25px;padding:3px 6px;}
+#folio .f-candidate-text{font-family:"Iowan Old Style","Palatino Linotype","Songti SC","Noto Serif CJK SC","STSong","SimSun",Georgia,serif;font-size:19px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;color:#37543f;width:100%;}
+#folio textarea.f-candidate-text{border:0;background:transparent;resize:none;padding:0;min-height:50px;overflow:hidden;}
+#folio .f-candidate-actions{display:flex;justify-content:flex-end;gap:6px;align-items:center;margin-top:10px;font-size:13px;}
+#folio .f-candidate-actions button{min-height:29px;padding:4px 13px;}
+#folio .f-context-actions{position:fixed;z-index:9999;display:flex;align-items:center;gap:2px;background:#244c40;padding:4px;border-radius:7px;box-shadow:0 4px 18px #223f3266;color:#fff;}
+#folio .f-context-actions button{color:#fff;font-size:13px;padding:4px 9px;min-height:28px;}
+#folio .f-context-actions button:hover,#folio .f-context-actions button:focus-visible{background:#416b54;color:white;}
+#folio .f-prose::selection,#folio .f-prose *::selection{background:#ccdcca;}
+#folio .f-prose:focus:not(:focus-visible){outline:none;}
+@media(max-width:760px){
+  #folio .f-layout.with-echo{display:flex;flex-direction:column;gap:18px;}
+  #folio .f-echo{order:1;position:relative;top:auto;width:100%;height:440px;min-height:320px;max-height:65dvh;}
+  #folio .f-prose,#folio .f-editor{font-size:18px;line-height:1.9;}#folio .f-candidate-text{font-size:17px;}
+  #folio .f-echo-header{padding:10px 12px;}
+  #folio .f-bookbar h1{max-width:100%;}
+}
+#folio .f-prose::selection,#folio .f-prose *::selection{color:#244c40;background:#d7e4c9;}
+#folio .f-editor{min-height:44px;margin-bottom:10px;}
+#folio .f-editor:placeholder-shown{min-height:118px;}
