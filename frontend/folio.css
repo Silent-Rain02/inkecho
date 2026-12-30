@@ -161,3 +161,6 @@ body[data-workspace-view=home] .toast{display:none;}
 #folio .f-stop{font-size:15px!important}
 #folio #f-stream-answer,#folio #f-stream-candidate{white-space:pre-wrap;overflow-wrap:anywhere}
 #folio #f-stream-candidate:empty{min-height:2em}
+
+/* A reference is a doorway back to the text, not a second copy of the chapter. */
+.f-candidate .f-cite span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}

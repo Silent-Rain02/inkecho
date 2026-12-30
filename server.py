@@ -25,7 +25,7 @@ import json
 
 from openai import AzureOpenAI, OpenAI
 
-from inkecho import studio, branch_writer
+from inkecho import studio, branch_writer, raw_history
 from inkecho.ecphory_memory import PersistentEcphoryMemoryBackend
 from inkecho.memory_extraction import is_meta_narrative_chapter
 from inkecho.reviewed_memory_pipeline import (
@@ -4551,12 +4551,13 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
     read_policy = env("INK_ECHO_READ_POLICY", studio.CHAPTER_ANCHOR_POLICY) if data.get("mode") == "ask" else ""
     if read_policy in (studio.DIVERSE_PREFIX_POLICY, studio.CHAPTER_ANCHOR_POLICY):
         scope = (*scope, read_policy)
-    candidate = write_policy == branch_writer.POLICY
+    writers = {branch_writer.POLICY: branch_writer.prepare_branch_messages, raw_history.POLICY: raw_history.prepare_messages}
+    candidate = write_policy in writers
     if candidate:
         scope = (*scope, write_policy)
     conversation_id, history = studio.conversations.begin(data.get("conversation_id"),scope)
     try:
-        prepare = branch_writer.prepare_branch_messages if candidate else studio.prepare
+        prepare = writers.get(write_policy, studio.prepare)
         unresolved = set()
         if read_policy in (studio.DIVERSE_PREFIX_POLICY, studio.CHAPTER_ANCHOR_POLICY):
             current = book.chapter(data.get("chapter_id"))
