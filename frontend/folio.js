@@ -212,7 +212,57 @@
   function fit(area,min=40,max=100000){area.style.height="auto";area.style.height=Math.min(max,Math.max(min,area.scrollHeight+2))+"px";}
   const repeated=answer=>{const normalize=v=>v.normalize("NFC").replace(/\s+/gu,"").trim();const a=normalize(answer||""),d=normalize(S.edit||"");return !!a&&d.endsWith(a);};
   const candidateHint=reply=>repeated(reply.answer)?"没有生成新文字。可改写后采纳。":(reply.truncated&&!reply.authorEdited?"正文因长度限制未完成，请编辑后再采纳。":(reply.trimmedPrefix?"已略去与稿件重复的开头。":""));
-  function updateCandidate(){const reply=S.reply,n=sel("f-adopt");if(!reply||!n)return;n.disabled=!reply.answer.trim()||repeated(reply.answer)||(reply.truncated&&!reply.authorEdited);sel("f-hint").textContent=candidateHint(reply);}
+  function literalRepeat(reply){
+    const m=reply?.literal_repeat,b=S.book,d=S.draft;
+    if(!m||reply.authorEdited||!b||!d||dirty()||m.policy!=="literal_repeat_warning_v1"||m.book_id!==b.id||m.source_revision!==b.revision||m.draft_id!==d.id||m.draft_revision!==d.revision||m.anchor_chapter_id!==d.chapter_id)return null;
+    const origin=b.chapters.find(c=>c.id===d.chapter_id);if(!origin)return null;
+    const cut=Math.min(origin.characters,d.visible_until??origin.characters);
+    if(m.visible_until!==cut||typeof m.quote!=="string"||!Number.isInteger(m.visible_chars)||!Number.isInteger(m.han_chars)||(m.visible_chars<80&&m.han_chars<50))return null;
+    const positions=[m.candidate_offset,m.candidate_end,m.source_offset,m.source_end,m.context_offset,m.context_end,m.source_bound];
+    if(positions.some(x=>!Number.isInteger(x)||x<0)||m.source_offset>=m.source_end||m.candidate_offset>=m.candidate_end||m.context_offset>m.source_offset||m.context_end<m.source_end||m.context_end>m.source_bound)return null;
+    const q=cpLength(m.quote),answer=Array.from(reply.answer||""),context=Array.from(m.context||"");
+    if(m.source_end-m.source_offset!==q||m.candidate_end-m.candidate_offset!==q||m.context_end-m.context_offset!==context.length||answer.slice(m.candidate_offset,m.candidate_end).join("")!==m.quote||context.slice(m.source_offset-m.context_offset,m.source_end-m.context_offset).join("")!==m.quote)return null;
+    if(m.source_kind==="source"){
+      const ch=b.chapters.find(c=>c.id===m.source_id);if(!ch||ch.ordinal>origin.ordinal||m.source_bound!==(ch.id===origin.id?cut:ch.characters))return null;
+    }else if(m.source_kind==="draft"){
+      if(m.source_id!==d.id||cut<(d.visible_until??origin.characters)||m.source_bound!==cpLength(d.text||"")||Array.from(d.text||"").slice(m.context_offset,m.context_end).join("")!==m.context)return null;
+    }else return null;
+    return m;
+  }
+  function updateCandidate(){const reply=S.reply,n=sel("f-adopt");if(!reply||!n)return;n.disabled=!reply.answer.trim()||repeated(reply.answer)||(reply.truncated&&!reply.authorEdited);sel("f-hint").textContent=candidateHint(reply);if(!literalRepeat(reply))sel("f-repeat-warning")?.remove();}
+  const repeatLink=reply=>{const match=literalRepeat(reply);return match?button("与前文有 "+match.visible_chars+" 字连续重复",run(()=>showLiteralRepeat(reply)),"f-text f-repeat-warning",{id:"f-repeat-warning","aria-label":"与前文有 "+match.visible_chars+" 字连续重复，查看原文"}):null;};
+  async function showLiteralRepeat(reply){
+    const match=literalRepeat(reply),b=S.book,d=S.draft;if(!match||S.reply!==reply)return;
+    const edited=sel("f-candidate"),editor=S.lastWritingEditor==="f-candidate"&&edited?edited:sel("f-editor");
+    const position=editor?{id:editor.id,start:editor.selectionStart,end:editor.selectionEnd,direction:editor.selectionDirection,top:editor.scrollTop,left:editor.scrollLeft,x:window.scrollX,y:window.scrollY}:null;
+    const narrow=matchMedia("(max-width:760px),(pointer:coarse)").matches;
+    const {dialog,body}=paperDialog("与前文重复的片段");dialog.classList.add("f-repeat-dialog");
+    body.textContent="正在核对…";
+    const same=()=>dialog.open&&S.reply===reply&&literalRepeat(reply)===match;
+    dialog.addEventListener("close",()=>requestAnimationFrame(()=>{
+      if(!position||S.book?.id!==b.id||S.draft?.id!==d.id)return;
+      const area=sel(position.id);if(!area)return;
+      if(!narrow)area.focus({preventScroll:true});
+      area.setSelectionRange(position.start,position.end,position.direction);area.scrollTop=position.top;area.scrollLeft=position.left;window.scrollTo({left:position.x,top:position.y,behavior:"instant"});
+    }));
+    const marked=(text,start,end)=>{
+      const chars=Array.from(text);return el("div",{className:"f-prose"},chars.slice(0,start).join(""),el("mark",{},chars.slice(start,end).join("")),chars.slice(end).join(""));
+    };
+    try{
+      // Verify the current book/revision and saved draft without fetching any
+      // source page past the allowed cutoff. The scoped context came from the
+      // verified generation response; no model request or navigation.
+      const [{book},{draft}]=await Promise.all([api(endpoint("book",{novel_space_id:b.id})),api(endpoint("draft",{novel_space_id:b.id,draft_id:d.id}))]);
+      if(!dialog.open||!dialog.isConnected)return;
+      if(!same()||book.id!==b.id||book.revision!==match.source_revision||draft.id!==match.draft_id||draft.revision!==match.draft_revision||draft.chapter_id!==match.anchor_chapter_id||draft.visible_until!==d.visible_until)throw Error("原文或手稿版本已变更，旧重复位置不再显示。");
+      if(match.source_kind==="draft"&&Array.from(draft.text||"").slice(match.context_offset,match.context_end).join("")!==match.context)throw Error("手稿位置已变更。");
+      const a=match.source_offset-match.context_offset,z=match.source_end-match.context_offset,sourceTitle=match.source_kind==="source"?"原作 · "+chapterLabel(b,match.source_id):"已采纳稿 · 本分支";
+      const answer=Array.from(reply.answer),left=Math.max(0,match.candidate_offset-120),right=Math.min(answer.length,match.candidate_end+120);
+      const earlier=el("section",{className:"f-repeat-proof"},el("p",{className:"f-kicker"},sourceTitle),el("small",{className:"f-muted"},"第 "+(match.source_offset+1)+"–"+match.source_end+" 字符"+(match.source_kind==="source"&&match.source_id===d.chapter_id?" · 截至手稿起点":"")),marked(match.context,a,z));
+      const current=el("section",{className:"f-repeat-proof"},el("p",{className:"f-kicker"},"续写建议"),marked(answer.slice(left,right).join(""),match.candidate_offset-left,match.candidate_end-left));
+      body.replaceChildren(earlier,current,el("p",{className:"f-peek-bound"},"高亮是逐字相同的文字（含标点，不计空白字数）。引用或保留与否，由你决定。"));
+    }catch(e){if(dialog.open)body.textContent=e.message||"重复位置未能核对。";}
+  }
   function candidate(){
     if(S.partial)return el("section",{className:"f-candidate",id:"f-candidate-preview"},
       el("div",{className:"f-candidate-caption"},el("span",{"aria-live":"polite"},S.busy?"✧ 正在起草…":S.partial.state==="stopped"?"已停止 · 未完成预览":"生成中断 · 未完成预览"),
@@ -224,6 +274,7 @@
     edit.value=reply.answer;
     return el("section",{className:"f-candidate",id:"f-candidate-preview"},el("div",{className:"f-candidate-caption"},el("span",{},"✧ 续写建议"),button(S.editingCandidate?"完成编辑":"编辑",()=>{S.editingCandidate=!S.editingCandidate;render(S.editingCandidate?"f-candidate":null);},"f-text")),
       S.editingCandidate?edit:el("div",{className:"f-candidate-text"},reply.answer),
+      repeatLink(reply),
       reply.sources?.length?el("details",{className:"f-sources"},el("summary",{},"此次参考的原文"),
         canReuseReferences(reply)?button("复用本次参考",()=>reuseReferences(reply),"f-text f-reuse-references",{disabled:S.busy}):null,
         el("small",{className:"f-muted"},"这些片段是提供给模型的上下文，不代表已核对建议。"),reply.sources.map(src=>button([el("strong",{},src.title),el("span",{},src.quote)],run(()=>peekSource(src)),"f-cite"))):null,
@@ -582,7 +633,11 @@
       }
       if(isWrite){const text=(S.draft?.text||"").trim(),output=reply.answer.trim();let overlap="";
         for(let i=Math.min(text.length,9000,output.length-1);i>=20;i--){const tail=text.slice(-i);if(output.startsWith(tail)&&output.slice(i).trim()){overlap=tail;break;}}
-        if(overlap){reply.answer=output.slice(overlap.length).trimStart();reply.trimmedPrefix=true;}
+        if(overlap){
+          const original=reply.answer;reply.answer=output.slice(overlap.length).trimStart();reply.trimmedPrefix=true;
+          const m=reply.literal_repeat,removed=cpLength(output)-cpLength(reply.answer);
+          if(m){if(original===output&&m.candidate_offset>=removed){reply.literal_repeat={...m,candidate_offset:m.candidate_offset-removed,candidate_end:m.candidate_end-removed};}else delete reply.literal_repeat;}
+        }
       }
       S.partial=null;S.reply={...reply,prompt:q};S.turns.push(isWrite?{prompt:q,note:"已在正文末尾生成续写建议。"}:S.reply);if(S.turns.length>40)S.turns.shift();S.editingCandidate=false;if(S.question.trim()===q)S.question="";
     }catch(e){if(live()){S.err=e.message||"生成请求中断。";S.conversationId=null;if(S.partial)S.partial.state="error";if(isWrite&&S.err.includes("稿件已在其他页面修改"))S.conflict=true;}}

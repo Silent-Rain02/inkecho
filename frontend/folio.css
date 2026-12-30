@@ -202,3 +202,21 @@ body[data-workspace-view=home] .toast{display:none;}
   #folio .f-ref-caption{flex-basis:100%}
   #folio .f-source-pinbar{gap:6px;padding:8px 12px}
 }
+
+/* One non-blocking literal overlap link; no panel without a positive match. */
+#folio .f-repeat-warning{display:block;min-height:38px;margin:3px 0;padding:5px 4px;text-align:left;color:#725d36;font-size:13px;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;white-space:normal}
+#folio .f-repeat-warning:hover{background:transparent;color:#453d29}
+#folio .f-repeat-dialog header h2{font-size:17px;line-height:1.4}
+#folio .f-repeat-proof+.f-repeat-proof{border-top:1px solid var(--folio-line);margin-top:18px;padding-top:18px}
+#folio .f-repeat-proof .f-prose{white-space:pre-wrap;overflow-wrap:anywhere;font-size:17px;margin-top:8px}
+#folio .f-repeat-proof mark{background:#ede0a9;border-radius:2px;color:inherit}
+@media(max-width:420px){#folio .f-repeat-dialog header{padding:11px 12px;gap:6px}#folio .f-repeat-dialog header button{padding:6px 8px;white-space:nowrap}#folio .f-repeat-warning{min-height:40px}}
+
+/* Keep the writing decisions and stop action easy to tap once the narrow
+   composer folds away. The larger hit area is limited to touch layouts. */
+@media(max-width:760px),(pointer:coarse){
+  #folio .f-candidate-caption button,#folio .f-candidate-actions button,#folio .f-repeat-warning,
+  #folio .f-repeat-dialog header button,#folio .f-close-chat{min-height:44px;touch-action:manipulation}
+  #folio .f-candidate-actions button,#folio .f-close-chat{min-width:44px}
+  #folio button.f-send{flex-basis:44px;width:44px;height:44px;min-height:44px;touch-action:manipulation}
+}

@@ -25,7 +25,7 @@ import json
 
 from openai import AzureOpenAI, OpenAI
 
-from inkecho import studio, branch_writer, raw_history
+from inkecho import studio, branch_writer, raw_history, literal_repeat
 from inkecho.ecphory_memory import PersistentEcphoryMemoryBackend
 from inkecho.memory_extraction import is_meta_narrative_chapter
 from inkecho.reviewed_memory_pipeline import (
@@ -4639,6 +4639,21 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
                   "source_revision":book.revision,"chapter_id":data["chapter_id"],
                   "visible_until":studio.read_boundary(book.chapter(data["chapter_id"]),data,draft),
                   "truncated":truncated,"model_invoked":model_invoked, **studio.citation_result(answer,sources)}
+        # Advisory literal overlap only. It must never change the candidate,
+        # source references, model prompt, or the author's existing adopt action.
+        if model_invoked and data.get("mode")=="write" and draft:
+            try:
+                match = literal_repeat.notice(book, data, draft, answer)
+            except Exception as exc:  # a diagnostic must not block an otherwise valid draft
+                print(f"[InkEcho] literal repeat notice unavailable: {type(exc).__name__}")
+                match = None
+            if match:
+                # Recheck the same snapshot after the linear scan; a stale result
+                # must not expose or cite any newly replaced source/draft.
+                studio_book(book.id).check_revision(book.revision)
+                if store.get(book,draft["id"])["revision"] != draft["revision"]:
+                    raise studio.Conflict("稿件已在其他页面修改，请刷新后重试")
+                result["literal_repeat"] = match
         if candidate:
             result["write_policy"] = write_policy
         if read_policy in (studio.DIVERSE_PREFIX_POLICY, studio.CHAPTER_ANCHOR_POLICY):
