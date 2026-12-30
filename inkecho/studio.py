@@ -238,6 +238,96 @@ def search_prefix(book, params, draft):
             "draft_id":draft["id"],"draft_revision":draft["revision"],"sources":results}
 
 
+def author_reference_spans(book, params, draft):
+    """Validate explicit, one-request, original-text references before model use."""
+    rows = params.get("author_references", [])
+    if not isinstance(rows, list) or len(rows) > 3:
+        raise ValueError("每次续写最多带入三处原文")
+    if not rows:
+        return []
+    if params.get("mode") != "write" or not draft:
+        raise ValueError("原文参考仅用于当前手稿的续写")
+    book.check_revision(params.get("source_revision"))
+    current = book.chapter(params.get("chapter_id"))
+    if (draft["chapter_id"] != current.id or type(params.get("expected_revision")) is not int
+            or params["expected_revision"] != draft["revision"]):
+        raise Conflict("手稿版本或起点已变更，请重新查找原文")
+    bound = read_boundary(current, params, draft)
+    out, seen = [], set()
+    for pin in rows:
+        if not isinstance(pin, dict) or pin.get("draft_id") != draft["id"] or pin.get("source_revision") != book.revision:
+            raise ValueError("参考原文不属于当前手稿")
+        ch = book.chapter(pin.get("chapter_id"))
+        a, z, phrase = pin.get("offset"), pin.get("end"), pin.get("quote")
+        if (ch.ordinal > current.ordinal or type(a) is not int or type(z) is not int
+                or not 0 <= a < z <= (bound if ch.id == current.id else len(ch.text))
+                or z-a > 500 or not isinstance(phrase,str) or ch.text[a:z] != phrase):
+            raise ValueError("参考原文超出手稿起点或位置不符，请重新查找")
+        key = ch.id, a, z
+        if key not in seen:
+            out.append({"chapter_id":ch.id,"title":ch.title,"offset":a,"end":z,"quote":phrase})
+            seen.add(key)
+    return out
+
+
+def add_author_references(messages, sources, pins):
+    """Explicit references live beside, not inside, automatic retrieval budget.
+
+    Prefer pointers into a containing literal context already sent; otherwise
+    preserve each author-selected excerpt as one readable passage. The live branch remains the authority for current events.
+    """
+    if not pins:
+        return messages, sources
+    context = json.loads(messages[-1]["content"])
+    def locate(tree, needle, path=""):
+        if isinstance(tree,str):
+            return path if tree == needle else None
+        if isinstance(tree,dict):
+            for k,v in tree.items():
+                if (p := locate(v,needle,path + (" / " if path else "") + k)):
+                    return p
+        elif isinstance(tree,list):
+            for i,v in enumerate(tree,1):
+                if (p := locate(v,needle,path+f"第{i}项")):
+                    return p
+        return None
+    coverage = []
+    original_fields = {k:v for k,v in context.items() if k.startswith((
+        "原文片段","选中原文","此前原作相关片段","原作背景","当前场景末段",
+        "选段（作者明确指定","此前前缀事件","旧原作前缀事件","可见原作历史"))}
+    for row in sources:
+        # Never mistake matching text in a branch or author instruction for
+        # already supplied original evidence.
+        if (path := locate(original_fields,row["quote"])):
+            coverage.append((row["chapter_id"],row["offset"],row["end"],path))
+    result_sources = list(sources)
+    items = []
+    field = "作者指定原文参考（仅本次续写，优先参考但不是当前分支事实）"
+    for pin in pins:
+        cid, start, end = pin["chapter_id"], pin["offset"], pin["end"]
+        entry={"章节":pin["title"],"章节ID":cid,"原文区间":[start,end]}
+        covering=[(z-a,a,path) for key,a,z,path in coverage if key==cid and a<=start and end<=z]
+        if covering:
+            # Exact duplicate or containment: reference the actual existing
+            # source field instead of repeating its text.
+            _,a,path=min(covering)
+            entry.update({"已给位置":path,"该片段内区间":[start-a,end-a]})
+        else:
+            # Partially overlapping passages are not split into orphaned
+            # fragments: the explicitly chosen quote should read continuously.
+            # Leave automatic context unchanged; only the bounded user quote
+            # may overlap it. This is a readability choice, not token savings.
+            entry["原文"]=pin["quote"]
+            path=f"{field}第{len(items)+1}项 / 原文"
+            coverage.append((cid,start,end,path))
+            result_sources.append({"label":f"S{len(result_sources)+1}","span_id":f"{cid}:{start}:{end}",
+                                   "chapter_id":cid,"title":pin["title"],"offset":start,"end":end,"quote":pin["quote"]})
+        items.append(entry)
+    context[field]=items
+    system=messages[0]["content"]+"\n本轮作者明确选定的原文，优先于自动检索背景参考。已给位置指向本消息中既有逐字原文，该片段内区间为零基半开字符位置；无需重复引用或硬塞情节。它们仍是过去的原作材料，并非当前分支状态；作者本轮要求、已经采纳的分支正文和人物知情范围优先。不能据这些片段恢复分支中已改写的动作、物权或决定。创作不要求用尽已选材料。"
+    return [{"role":"system","content":system},*messages[1:-1],{"role":"user","content":json.dumps(context,ensure_ascii=False)}], result_sources
+
+
 def prepare(book, params, draft=None, history=(), read_policy=""):
     book.check_revision(params.get("source_revision"))
     current = book.chapter(params.get("chapter_id"))

@@ -4552,8 +4552,11 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
     draft = store.get(book,data.get("draft_id")) if data.get("draft_id") else None
     if draft and data.get("expected_revision") is not None and draft["revision"] != data["expected_revision"]:
         raise studio.Conflict("稿件已在其他页面修改，请刷新后重试")
+    pins = studio.author_reference_spans(book,data,draft)
     settings = configured_provider_settings(data)
     scope = studio.conversation_scope(book,data,draft,settings.provider,settings.model)
+    if pins:
+        scope = (*scope, tuple((p["chapter_id"],p["offset"],p["end"]) for p in pins))
     # Keep the existing default stable until a matched-model quality comparison.
     write_policy = env("INK_ECHO_WRITE_POLICY","") if data.get("mode") == "write" else ""
     read_policy = env("INK_ECHO_READ_POLICY", studio.CHAPTER_ANCHOR_POLICY) if data.get("mode") == "ask" else ""
@@ -4580,6 +4583,8 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
         else:
             messages, sources = (prepare(book,data,draft,history=history) if candidate else
                                  prepare(book,data,draft,history=history,read_policy=read_policy))
+        if pins and messages:
+            messages, sources = studio.add_author_references(messages,sources,pins)
         if not messages and not unresolved:
             answer = "当前阅读范围没有检索到与问题明确匹配的原文，暂不能确认。可换用作品中的名称或选段再问。"
             truncated = False

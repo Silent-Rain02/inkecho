@@ -183,3 +183,22 @@ body[data-workspace-view=home] .toast{display:none;}
 @media(max-width:420px){#folio .f-source-detail header{gap:6px;padding:10px 12px}#folio .f-source-detail-actions{gap:0}}
 
 #folio .f-source-detail .f-short-hit{white-space:nowrap}
+
+#folio .f-source-pinbar{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--folio-line);padding:8px 18px}
+#folio .f-source-pinbar small{min-width:0;color:var(--folio-green);font-size:12px}
+#folio .f-source-pinbar button{margin-left:auto;flex:none;font-size:13px}
+#folio .f-source-detail .f-peek-body{max-height:calc(65dvh - 48px)}
+#folio .f-author-references{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:-8px 0 18px;font-size:12px}
+#folio .f-author-references[hidden]{display:none}
+#folio .f-ref-caption{color:var(--folio-muted)}
+#folio .f-ref-chip{display:inline-flex;align-items:center;min-width:0;max-width:100%;border:1px solid var(--folio-line);border-radius:5px}
+#folio .f-ref-open{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;color:var(--folio-green)}
+#folio .f-ref-remove{flex:none}
+#folio .f-author-references button{min-height:32px;padding:4px 8px}
+#folio .f-reuse-references{color:var(--folio-green)}
+@media(max-width:760px),(pointer:coarse){
+  #folio .f-author-references button,#folio .f-source-pinbar button{min-height:44px;touch-action:manipulation}
+  #folio .f-ref-remove,#folio .f-ref-clear{min-width:44px}
+  #folio .f-ref-caption{flex-basis:100%}
+  #folio .f-source-pinbar{gap:6px;padding:8px 12px}
+}
