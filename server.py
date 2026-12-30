@@ -4538,6 +4538,14 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
                            "next_offset":end if end<len(chapter.text) else None,"text":chapter.text[start:end]}}
     if path == "draft":
         return {"draft":store.get(book,data.get("draft_id")) if verb=="GET" else store.edit(book,data)}
+    if verb == "POST" and path == "search":
+        book.check_revision(data.get("source_revision"))
+        draft = store.get(book,data.get("draft_id"))
+        result = studio.search_prefix(book,data,draft)
+        studio_book(book.id).check_revision(book.revision)
+        if store.get(book,draft["id"])["revision"] != draft["revision"]:
+            raise studio.Conflict("稿件已在其他页面修改，请刷新后重试")
+        return result
     if verb != "POST" or path != "ask":
         raise ValueError("未知的书桌操作")
     book.check_revision(data.get("source_revision"))
@@ -5132,14 +5140,14 @@ class InkEchoHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path not in {"/api/studio/draft", "/api/studio/ask", "/api/studio/ask/stream", "/api/chat", "/api/chat/stream", "/api/probe", "/api/summarize", "/api/source/search", "/api/source/summarize", "/api/novels/upload", "/api/novels/upload-cancel", "/api/novels/remove", "/api/novels/rename", "/api/novels/memory", "/api/novels/memory/preview", "/api/novels/knowledge", "/api/novels/reviewed-memory/start", "/api/novels/reviewed-memory/cancel", "/api/novels/reviewed-memory/promote"}:
+        if path not in {"/api/studio/draft", "/api/studio/search", "/api/studio/ask", "/api/studio/ask/stream", "/api/chat", "/api/chat/stream", "/api/probe", "/api/summarize", "/api/source/search", "/api/source/summarize", "/api/novels/upload", "/api/novels/upload-cancel", "/api/novels/remove", "/api/novels/rename", "/api/novels/memory", "/api/novels/memory/preview", "/api/novels/knowledge", "/api/novels/reviewed-memory/start", "/api/novels/reviewed-memory/cancel", "/api/novels/reviewed-memory/promote"}:
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
         try:
             payload = self.read_payload(MAX_UPLOAD_BODY_BYTES if path == "/api/novels/upload" else MAX_BODY_BYTES)
             if path == "/api/studio/ask/stream":
                 self.studio_stream_response(payload)
-            elif path in {"/api/studio/draft","/api/studio/ask"}:
+            elif path in {"/api/studio/draft","/api/studio/search","/api/studio/ask"}:
                 self.send_json({"ok": True, **studio_endpoint(path.rsplit("/",1)[1],payload,"POST")})
             elif path == "/api/novels/upload":
                 if payload.get("async"):

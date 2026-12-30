@@ -159,6 +159,85 @@ def read_boundary(chapter, params, draft=None):
     return upto
 
 
+def search_prefix(book, params, draft):
+    """Literal/lexical lookup bounded by an existing manuscript origin."""
+    book.check_revision(params.get("source_revision"))
+    current = book.chapter(params.get("chapter_id"))
+    if not draft or draft["chapter_id"] != current.id:
+        raise ValueError("请在当前手稿中查前文")
+    if type(params.get("expected_revision")) is not int or params["expected_revision"] != draft["revision"]:
+        raise Conflict("稿件已在其他页面修改，请刷新后重试")
+    upto = read_boundary(current, params, draft)
+    query = params.get("query")
+    if not isinstance(query, str) or not 0 < len(query.strip()) <= 240:
+        raise ValueError("请输入不超过 240 字的查找内容")
+    query = query.strip().casefold()
+    keywords = query.split()
+    prose = len(query) > 24 or bool(re.search(r"[。！？；,.!?;]", query))
+    cues = meaningful_terms(query) if prose else set()
+    heap, sequence = [], 0
+    # Never index inaccessible material, or the accepted manuscript.
+    for ch in book.chapters[:current.ordinal]:
+        text = ch.text[:upto] if ch.id == current.id else ch.text
+        for start, chunk in segments(text, maximum=320):
+            a, b = max(0, start-60), min(len(text), start+len(chunk)+60)
+            quote = text[a:b]
+            lower = quote.casefold()
+            matches = sum(k in lower for k in keywords)
+            exact = query in lower
+            overlap = len(cues & meaningful_terms(quote)) if prose else 0
+            if not exact and not matches and not (prose and overlap >= max(2, min(6, len(cues)//5))):
+                continue
+            # Center the result on a real matching passage instead of showing
+            # the first lines of a wide ranking window. re gives true codepoint
+            # offsets, even when casefold changes the length of Latin text.
+            focus = re.search(re.escape(query), quote, re.I)
+            if focus is None:
+                focus = next((m for k in sorted(keywords, key=lambda k: (-len(k), k))
+                              if (m := re.search(re.escape(k), quote, re.I))), None)
+            if focus is None:
+                focus = next((m for k in sorted(cues, key=lambda k: (-len(k), k))
+                              if (m := re.search(re.escape(k), quote, re.I))), None)
+            if focus is None:
+                continue
+            hit, hit_end = a + focus.start(), a + focus.end()
+            left, right = max(0, hit-35), min(len(text), hit_end+95)
+            stops = "。！？!?；;\n"
+            # Keep the small preview readable; never widen the allowed prefix.
+            previous = max(text.rfind(c, left, hit) for c in stops)
+            if previous >= left:
+                left = previous + 1
+                while left < hit and text[left].isspace():
+                    left += 1
+            following = min((i for c in stops if (i := text.find(c, hit_end, right)) >= 0), default=-1)
+            if following >= 0 and right < len(text):
+                right = following + 1
+            sequence += 1
+            row = ((bool(exact), matches, overlap), -ch.ordinal, -left, sequence, ch.id, left, right, hit, hit_end)
+            if len(heap) < 80:
+                heapq.heappush(heap, row)
+            elif row > heap[0]:
+                heapq.heapreplace(heap, row)
+    results = []
+    for _, _, _, _, key, a, b, hit, hit_end in sorted(heap, reverse=True):
+        if any(r["chapter_id"] == key and max(r["offset"], a) < min(r["end"], b) for r in results):
+            continue
+        chapter = book.chapter(key)
+        body = chapter.text[:upto] if key == current.id else chapter.text
+        left, right = max(0, a-350), min(len(body), b+650)
+        if left:
+            boundary = min((i for c in "。！？!?；;\n" if (i := body.find(c,left,min(a,left+110))) >= 0), default=-1)
+            if boundary >= 0:
+                left = boundary + 1
+        results.append({"chapter_id":key,"title":chapter.title,"offset":a,"end":b,
+                        "quote":body[a:b],"hit_offset":hit,"hit_end":hit_end,"context_offset":left,"context_end":right,
+                        "context":body[left:right]})
+        if len(results) == 5:
+            break
+    return {"source_revision":book.revision,"chapter_id":current.id,"visible_until":upto,
+            "draft_id":draft["id"],"draft_revision":draft["revision"],"sources":results}
+
+
 def prepare(book, params, draft=None, history=(), read_policy=""):
     book.check_revision(params.get("source_revision"))
     current = book.chapter(params.get("chapter_id"))

@@ -164,3 +164,22 @@ body[data-workspace-view=home] .toast{display:none;}
 
 /* A reference is a doorway back to the text, not a second copy of the chapter. */
 .f-candidate .f-cite span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+
+/* One lightweight source lookup inside the existing paper dialog. */
+#folio .f-manuscript-origin .f-source-search{margin-left:auto}
+#folio .f-source-lookup .f-peek-body{padding:16px 18px}
+#folio .f-lookup-form{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+#folio .f-lookup-form input{min-width:0;flex:1;margin:0}
+#folio .f-lookup-form button{flex:none}
+#folio .f-lookup-results{display:grid;gap:3px}
+#folio .f-lookup-result{display:grid;gap:4px;text-align:left;padding:10px 8px;border-bottom:1px solid var(--folio-line)}
+#folio .f-lookup-result strong{font-size:13px;color:var(--folio-green)}
+#folio .f-lookup-result span{font-size:14px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
+
+#folio .f-source-detail header h2{font-size:15px;color:var(--folio-green);line-height:1.35;min-width:0;overflow-wrap:anywhere}
+#folio .f-source-detail-actions{display:flex;flex:none;align-items:center;gap:4px}
+#folio .f-source-detail-actions button{white-space:nowrap;padding:6px 8px;font-size:13px}
+#folio .f-source-detail #f-source-hit{background:#ede0a9;color:inherit;border-radius:2px}
+@media(max-width:420px){#folio .f-source-detail header{gap:6px;padding:10px 12px}#folio .f-source-detail-actions{gap:0}}
+
+#folio .f-source-detail .f-short-hit{white-space:nowrap}

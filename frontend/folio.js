@@ -220,7 +220,7 @@
       el("div",{id:"f-stream-candidate",className:"f-candidate-text"},S.partial.text),
       !S.busy?el("small",{className:"f-cite-note"},S.err?S.err+"。预览没有采纳到手稿。":"预览没有采纳到手稿，可复制需要的文字。"):null);
     if(!S.reply)return null;
-    const reply=S.reply, edit=el("textarea",{id:"f-candidate",className:"f-candidate-text","aria-label":"编辑候选段落",on:{input:e=>{if(reply.answer!==e.target.value)reply.authorEdited=true;reply.answer=e.target.value;fit(e.target,50);updateCandidate();}}});
+    const reply=S.reply, edit=el("textarea",{id:"f-candidate",className:"f-candidate-text","aria-label":"编辑候选段落",on:{focus:()=>{S.lastWritingEditor="f-candidate";},input:e=>{S.lastWritingEditor="f-candidate";if(reply.answer!==e.target.value)reply.authorEdited=true;reply.answer=e.target.value;fit(e.target,50);updateCandidate();},keydown:e=>{if(e.altKey&&e.shiftKey&&e.key.toLowerCase()==="f"){e.preventDefault();searchPrevious();}}}});
     edit.value=reply.answer;
     return el("section",{className:"f-candidate",id:"f-candidate-preview"},el("div",{className:"f-candidate-caption"},el("span",{},"✧ 续写建议"),button(S.editingCandidate?"完成编辑":"编辑",()=>{S.editingCandidate=!S.editingCandidate;render(S.editingCandidate?"f-candidate":null);},"f-text")),
       S.editingCandidate?edit:el("div",{className:"f-candidate-text"},reply.answer),
@@ -241,14 +241,14 @@
     if(!d)return el("div",{},actions,el("section",{className:"f-readpad"},el("h2",{},"手稿"),
       el("ul",{className:"f-books"},b.drafts.map(x=>el("li",{},button([el("span",{className:"f-rowmain"},el("strong",{},x.title),el("small",{},chapterLabel(b,x.chapter_id))),el("span",{},"→")],run(()=>openDraft(x.id)),"f-bookrow")))),
       button("新建手稿",run(()=>newDraft(c?.id||b.chapters[0]?.id)),"f-primary",{disabled:!b.chapters.length})));
-    const area=el("textarea",{readonly:writing,id:"f-editor",className:"f-editor","aria-label":"手稿正文",placeholder:"写下第一句…",on:{input:e=>{
+    const area=el("textarea",{readonly:writing,id:"f-editor",className:"f-editor","aria-label":"手稿正文",placeholder:"写下第一句…",on:{focus:()=>{S.lastWritingEditor="f-editor";},input:e=>{S.lastWritingEditor="f-editor";
       S.edit=e.target.value;workingCopy();fit(e.target,S.edit.trim()?44:118);sel("f-save").disabled=!dirty()||writing;sel("f-savestate").textContent=saveState();sel("f-undo").disabled=dirty()||writing||d.can_undo===false;updateCandidate();
-    },keydown:e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="s"){e.preventDefault();if(dirty())guard(()=>mutate("save",S.edit));}}}});
+    },keydown:e=>{if(e.altKey&&e.shiftKey&&e.key.toLowerCase()==="f"){e.preventDefault();searchPrevious();return;}if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="s"){e.preventDefault();if(dirty())guard(()=>mutate("save",S.edit));}}}});
     area.value=S.edit;
     return el("div",{},actions,el("section",{className:"f-readpad"},el("div",{className:"f-draft-title"},el("h2",{},d.title),el("details",{className:"f-menu f-draft-menu"},el("summary",{"aria-label":"手稿操作"},"···"),el("div",{},
       button("重命名",run(async()=>{let title=window.prompt("手稿名",d.title)?.trim();if(title&&title!==d.title)await mutate("save",S.edit,title.slice(0,80));})),
       button("导出 Markdown",exportManuscript),button("另存为分支",run(forkDraft))))),
-      el("div",{className:"f-manuscript-origin"},button("原作 · "+(chapterLabel(b,d.chapter_id)||"手稿起点")+" ›",run(()=>peekSource()),"f-text"),el("small",{},d.parent_id?"分支手稿":"从此处另写，不改动原作")),
+      el("div",{className:"f-manuscript-origin"},button("原作 · "+(chapterLabel(b,d.chapter_id)||"手稿起点")+" ›",run(()=>peekSource()),"f-text"),button("查前文",run(searchPrevious),"f-text f-source-search",{"aria-label":"查前文","aria-keyshortcuts":"Alt+Shift+F",title:"查前文（Alt+Shift+F）"}),el("small",{},d.parent_id?"分支手稿":"从此处另写，不改动原作")),
       S.conflict?el("div",{id:"f-conflict",className:"f-recovery",role:"alert"},"此稿已在另一页面更新，本页文字仍在。",button("查看最新稿",run(recoverConflict),"f-text"),button("下载本页",()=>downloadManuscript(d.title+" · 本页",S.edit),"f-text")):null,
       area,candidate(),S.olderCopy?el("p",{className:"f-recovery",role:"status"},"有另一份未保存副本。",
         S.olderCopy.baseRevision===d.revision&&!dirty()?button("恢复",()=>{S.edit=S.olderCopy.text;workingCopy();render("f-editor");},"f-text"):null,
@@ -270,7 +270,7 @@
     const a=document.createElement("a"),url=URL.createObjectURL(new Blob(["# "+title.replace(/[\r\n]+/g," ")+"\n\n"+text+"\n"],{type:"text/markdown;charset=utf-8"}));
     a.href=url;a.download=name+".md";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
   }
-  function populateDraft(d,restore=false){S.conflict=false;S.draft=d;S.edit=d.text||"";S.tab="draft";S.mode="write";S.recoveryError=false;
+  function populateDraft(d,restore=false){S.lastWritingEditor="f-editor";S.conflict=false;S.draft=d;S.edit=d.text||"";S.tab="draft";S.mode="write";S.recoveryError=false;
     if(restore){const copy=getLocal(recoveryKey(d));if(copy&&typeof copy.text==="string")S.edit=copy.text;}
     S.olderCopy=olderCopy(d);
   }
@@ -314,11 +314,69 @@
     }catch(e){if(e.message.includes("稿件已在其他页面修改")){if(t===S.screen){S.conflict=true;workingCopy();render();sel("f-conflict")?.scrollIntoView({block:"nearest"});}}throw e;
     }finally{writing=false;if(sel("f-editor"))sel("f-editor").readOnly=false;if(sel("f-save"))sel("f-save").disabled=!dirty();if(sel("f-undo"))sel("f-undo").disabled=dirty()||S.draft?.can_undo===false;}
   }
-  function paperDialog(title){
+  function paperDialog(title,backLabel="返回手稿"){
     const dialog=el("dialog",{className:"f-dialog f-paper-dialog","aria-label":title});
-    const body=el("div",{className:"f-peek-body"}),close=button("返回手稿",()=>dialog.close(),"f-outline");
+    const body=el("div",{className:"f-peek-body"}),close=button(backLabel,()=>dialog.close(),"f-outline");
     dialog.append(el("header",{},el("h2",{},title),close),body);
     dialog.addEventListener("close",()=>dialog.remove());root.append(dialog);dialog.showModal();return {dialog,body};
+  }
+  function searchPrevious(){
+    const b=S.book,d=S.draft;if(!b||!d)return;
+    const text=sel("f-editor"),edited=sel("f-candidate");
+    const editor=S.lastWritingEditor==="f-candidate"&&edited?edited:text;
+    const position=editor?{id:editor.id,start:editor.selectionStart,end:editor.selectionEnd,
+      direction:editor.selectionDirection,top:editor.scrollTop,left:editor.scrollLeft,x:window.scrollX,y:window.scrollY}:null;
+    const narrow=matchMedia("(max-width:760px),(pointer:coarse)").matches;
+    let phrase="";
+    const selected=window.getSelection();
+    if(selected&&sel("f-candidate-preview")?.contains(selected.anchorNode)&&sel("f-candidate-preview")?.contains(selected.focusNode))phrase=selected.toString();
+    if(!phrase&&editor)phrase=editor.value.slice(editor.selectionStart,editor.selectionEnd);
+    const {dialog,body}=paperDialog("查前文");
+    dialog.classList.add("f-source-lookup");
+    const input=el("input",{type:"search",maxlength:240,"aria-label":"前文关键词",placeholder:"人物、物件、关键词…",value:Array.from(phrase.trim()).slice(0,240).join("")});
+    const results=el("div",{className:"f-lookup-results","aria-live":"polite"});
+    let seq=0,lastBound=d.visible_until;
+    const same=()=>dialog.open&&S.book?.id===b.id&&S.book?.revision===b.revision&&S.draft?.id===d.id&&S.draft?.revision===d.revision;
+    const open=src=>{
+      if(!same())return;
+      const detail=paperDialog(chapterLabel(b,src.chapter_id)||src.title,"‹ 查找"),page=detail.body,view=detail.dialog;
+      view.setAttribute("aria-label","参考原文");view.classList.add("f-source-detail");
+      const head=view.querySelector("header"),back=head.querySelector("button");
+      head.append(el("div",{className:"f-source-detail-actions"},back,button("回手稿",()=>{view.close();dialog.close();},"f-text")));
+      const chars=Array.from(src.context),a=src.offset-src.context_offset,z=src.end-src.context_offset,h=src.hit_offset-src.context_offset,j=src.hit_end-src.context_offset;
+      if(a<0||z>chars.length||chars.slice(a,z).join("")!==src.quote||h<a||j>z||j<=h){page.textContent="原文位置不符，请重新查找。";return;}
+      page.append(el("div",{className:"f-prose"},chars.slice(0,h).join(""),el("mark",{id:"f-source-hit",className:j-h<=12?"f-short-hit":""},chars.slice(h,j).join("")),chars.slice(j).join("")));
+      if(src.chapter_id===d.chapter_id&&src.context_end===lastBound)page.append(el("p",{className:"f-peek-bound"},"已到手稿起点"));
+      page.querySelector("mark")?.scrollIntoView({block:"center"});
+    };
+    const submit=async()=>{
+      const q=input.value.trim(),token=++seq;
+      if(!q){results.replaceChildren();return;}
+      results.textContent="正在查找…";
+      try{
+        const r=await api("/api/studio/search",{novel_space_id:b.id,source_revision:b.revision,chapter_id:d.chapter_id,draft_id:d.id,expected_revision:d.revision,query:q});
+        if(token!==seq||!same())return;
+        if(r.source_revision!==b.revision||r.draft_id!==d.id||r.draft_revision!==d.revision||r.chapter_id!==d.chapter_id)throw Error("查找范围已变更，请重新打开手稿。");
+        lastBound=r.visible_until;
+        results.replaceChildren(...(r.sources.length?r.sources.map(src=>{
+          const chars=Array.from(src.quote),a=src.hit_offset-src.offset,z=src.hit_end-src.offset;
+          const snippet=(a>=0&&z<=chars.length&&z>a)?[chars.slice(0,a).join(""),el("mark",{},chars.slice(a,z).join("")),chars.slice(z).join("")]:src.quote;
+          return button([el("strong",{},chapterLabel(b,src.chapter_id)||src.title),el("span",{},snippet)],()=>open(src),"f-lookup-result");
+        }):[el("p",{className:"f-muted"},"截至手稿起点未找到。试试原作中的人名或物件。")]));
+      }catch(e){if(token===seq&&same())results.textContent=e.message||"查找未完成，请重试。";}
+    };
+    const form=el("form",{className:"f-lookup-form",on:{submit:e=>{e.preventDefault();if(narrow)input.blur();submit();}}},input,el("button",{type:"submit",className:"f-primary"},"查找"));
+    body.append(form,results);dialog.addEventListener("close",()=>{
+      seq++;requestAnimationFrame(()=>{
+        if(!position||S.draft?.id!==d.id)return;
+        const area=sel(position.id);if(!area)return;
+        if(!narrow)area.focus({preventScroll:true});
+        area.setSelectionRange(position.start,position.end,position.direction);
+        area.scrollTop=position.top;area.scrollLeft=position.left;window.scrollTo({left:position.x,top:position.y,behavior:"instant"});
+      });
+    });
+    // Don't summon the mobile keyboard just to display prefetched results.
+    if(!narrow||!input.value)input.focus();if(input.value)submit();
   }
   async function peekSource(src=null){
     const b=S.book,d=S.draft;if(!b||!d)return;
