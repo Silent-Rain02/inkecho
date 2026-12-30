@@ -25,7 +25,7 @@ import json
 
 from openai import AzureOpenAI, OpenAI
 
-from inkecho import studio, branch_writer, raw_history, literal_repeat
+from inkecho import studio, branch_writer, raw_history, literal_repeat, full_context
 from inkecho.ecphory_memory import PersistentEcphoryMemoryBackend
 from inkecho.memory_extraction import is_meta_narrative_chapter
 from inkecho.reviewed_memory_pipeline import (
@@ -4310,6 +4310,7 @@ def provider_health_snapshot(provider: str | None = None, requested_model: str |
         "providers": providers,
         "provider_details": provider_details,
         "transport": provider_transport(selected),
+        "context_policy": configured_context_policy(),
         "connection_verified": False,
         "source": source_status(space_id),
         "history_budget": history_budget_chars(),
@@ -4321,6 +4322,36 @@ def response_length_settings(payload: dict[str, Any]) -> tuple[int, str]:
     """Map the UI's safe length choice to provider-neutral generation settings."""
     key = str(payload.get("response_length") or "standard").lower()
     return RESPONSE_LENGTH_GUIDANCE.get(key, RESPONSE_LENGTH_GUIDANCE["standard"])
+
+
+def configured_context_policy() -> str:
+    policy = env("INK_ECHO_CONTEXT_POLICY", "")
+    if policy not in ("", full_context.POLICY):
+        raise ValueError("无法识别所配置的上下文策略")
+    return policy
+
+
+def full_context_input_limit() -> int:
+    try:
+        size = int(env("INK_ECHO_FULL_MAX_INPUT_BYTES", str(full_context.DEFAULT_MAX_INPUT_BYTES)))
+    except ValueError:
+        size = -1
+    if not 4096 <= size <= full_context.MAX_INPUT_BYTES:
+        raise ValueError("完整上下文大小上限配置不合法")
+    return size
+
+
+def studio_output_budget(settings: ProviderSettings, use_full: bool) -> int:
+    configured = env("INK_ECHO_STUDIO_MAX_OUTPUT_TOKENS", "") if use_full else ""
+    if not configured:
+        return generation_budget(settings, 900)
+    try:
+        count = int(configured)
+    except ValueError:
+        count = -1
+    if not 1 <= count <= 65536:
+        raise ValueError("模型输出 token 上限配置不合法")
+    return count
 
 
 def generation_budget(settings: ProviderSettings, requested: int) -> int:
@@ -4556,12 +4587,17 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
         raise studio.Conflict("稿件已在其他页面修改，请刷新后重试")
     pins = studio.author_reference_spans(book,data,draft)
     settings = configured_provider_settings(data)
+    use_full = configured_context_policy() == full_context.POLICY
+    if use_full and provider_transport(settings.provider) != "loopback" and data.get("full_context_consent") is not True:
+        raise ValueError("本轮将发送完整可见原作及写作时的全部已采纳稿件，请先确认网络模型授权")
     scope = studio.conversation_scope(book,data,draft,settings.provider,settings.model)
     if pins:
         scope = (*scope, tuple((p["chapter_id"],p["offset"],p["end"]) for p in pins))
     # Keep the existing default stable until a matched-model quality comparison.
-    write_policy = env("INK_ECHO_WRITE_POLICY","") if data.get("mode") == "write" else ""
-    read_policy = env("INK_ECHO_READ_POLICY", studio.CHAPTER_ANCHOR_POLICY) if data.get("mode") == "ask" else ""
+    write_policy = env("INK_ECHO_WRITE_POLICY","") if not use_full and data.get("mode") == "write" else ""
+    read_policy = env("INK_ECHO_READ_POLICY", studio.CHAPTER_ANCHOR_POLICY) if not use_full and data.get("mode") == "ask" else ""
+    if use_full:
+        scope = (*scope, full_context.POLICY)
     if read_policy in (studio.DIVERSE_PREFIX_POLICY, studio.CHAPTER_ANCHOR_POLICY):
         scope = (*scope, read_policy)
     writers = {branch_writer.POLICY: branch_writer.prepare_branch_messages, raw_history.POLICY: raw_history.prepare_messages}
@@ -4572,6 +4608,8 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
     try:
         prepare = writers.get(write_policy, studio.prepare)
         unresolved = set()
+        context_info = None
+        reference_labels = set()
         if read_policy in (studio.DIVERSE_PREFIX_POLICY, studio.CHAPTER_ANCHOR_POLICY):
             current = book.chapter(data.get("chapter_id"))
             raw_question = data.get("question")
@@ -4582,16 +4620,23 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
             answer = "在当前阅读范围内未能唯一定位你提到的章节。请从目录选定该章后用“本章”提问；若尚未读到，请读到该章再问。"
             truncated = False
             model_invoked = False
+        elif use_full:
+            messages, sources, reference_labels, context_info = full_context.prepare(
+                book, data, draft, history, pins, max_input_bytes=full_context_input_limit()
+            )
         else:
             messages, sources = (prepare(book,data,draft,history=history) if candidate else
                                  prepare(book,data,draft,history=history,read_policy=read_policy))
-        if pins and messages:
+        if pins and messages and not use_full:
             messages, sources = studio.add_author_references(messages,sources,pins)
         if not messages and not unresolved:
             answer = "当前阅读范围没有检索到与问题明确匹配的原文，暂不能确认。可换用作品中的名称或选段再问。"
             truncated = False
             model_invoked = False
         elif messages:
+            output_budget = studio_output_budget(settings, use_full)
+            if context_info is not None:
+                context_info["requested_output_tokens"] = output_budget
             # The transport may vary, but validation, evidence, history and final
             # citations always come from this same scoped request.
             streaming = emit is not None and env("INK_ECHO_STUDIO_STREAM", "1").lower() not in {"0","false","off"}
@@ -4603,7 +4648,7 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
             if upstream is not None:
                 upstream["client"] = client
             response = client.chat.completions.create(
-                model=settings.model, messages=messages, max_tokens=generation_budget(settings, 900), stream=streaming)
+                model=settings.model, messages=messages, max_tokens=output_budget, stream=streaming)
             if streaming:
                 if upstream is not None:
                     upstream["response"] = response
@@ -4640,7 +4685,12 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
                   "conversation_id":conversation_id,
                   "source_revision":book.revision,"chapter_id":data["chapter_id"],
                   "visible_until":studio.read_boundary(book.chapter(data["chapter_id"]),data,draft),
-                  "truncated":truncated,"model_invoked":model_invoked, **studio.citation_result(answer,sources)}
+                  "truncated":truncated,"model_invoked":model_invoked,
+                  **(full_context.citation_result(answer, sources, reference_labels) if use_full
+                     else studio.citation_result(answer,sources))}
+        if context_info is not None:
+            result["context"] = context_info
+            result["context_policy"] = full_context.POLICY
         # Advisory literal overlap only. It must never change the candidate,
         # source references, model prompt, or the author's existing adopt action.
         if model_invoked and data.get("mode")=="write" and draft:
@@ -4662,8 +4712,10 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
             result["read_policy"] = read_policy
         if not model_invoked:
             result["reason"] = "chapter_not_visible_or_ambiguous" if unresolved else "no_lexical_match"
-    except Exception:
+    except Exception as exc:
         studio.conversations.finish(conversation_id)
+        if use_full and getattr(exc, "code", None) == "context_length_exceeded":
+            raise ValueError("模型拒绝了完整上下文：超出模型窗口。请主动缩小输入上限或切换节省上下文路线。") from exc
         raise
     studio.conversations.finish(conversation_id,data["question"] if model_invoked else None,answer if model_invoked else None)
     return result

@@ -786,11 +786,14 @@
       if(!live())return;
       if(health.transport==="unconfigured")throw Error("尚未配置模型。可在「模型设置」中选择服务；阅读和写手稿无需模型。");
       if(health.transport!=="loopback"){
-        const target=(health.provider||pv||"模型服务")+(mo?" / "+mo:""),scope=[b.id,isWrite?"write":"ask",target].join("|");
+        const full=health.context_policy==="full_visible_v1";
+        const target=(health.provider||pv||"模型服务")+(mo?" / "+mo:""),scope=[b.id,isWrite?"write":"ask",target,full?"full":"fragments"].join("|");
         if(!consents.has(scope)){
-          if(!window.confirm("将问题、相关原文片段"+(isWrite?"及当前手稿片段":"")+"发送至网络模型「"+target+"」。允许本次打开书桌期间，为这部作品使用此服务吗？"))return;
+          const material=full?"完整可见原作"+(isWrite?"及全部已采纳手稿":""):"相关原文片段"+(isWrite?"及当前手稿片段":"");
+          if(!window.confirm("将问题、"+material+"发送至网络模型「"+target+"」。允许本次打开书桌期间，为这部作品使用此服务吗？"))return;
           consents.add(scope);
         }
+        if(full)payload.full_context_consent=true;
       }
       if(isWrite&&dirty()){if(!window.confirm("先保存当前手稿，再让模型接着写？"))return;await mutate("save",S.edit,undefined,true);delete payload.conversation_id;}
       if(!live())return;
