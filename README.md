@@ -1,56 +1,44 @@
 # InkEcho
 
-![InkEcho cover](assets/inkecho-cover.png)
+**读懂一个故事，创作自己的故事。**
 
-InkEcho 是一个本地优先的文学创作工作台：上传任意小说，建立可追溯的知识空间，再进行原作问答、续写和二创管理。
+InkEcho 是一个本地优先的文学阅读与创作工作台。导入小说或自己的稿件，边读边问，沿着原作的世界继续写，也可以开启全新的故事分支。
 
-[![CI](https://github.com/Silent-Rain02/inkecho/actions/workflows/ci.yml/badge.svg)](https://github.com/Silent-Rain02/inkecho/actions/workflows/ci.yml)
+![墨色书桌：原作阅读与可定位出处的书边对话](assets/studio-preview.png)
 
-## 为什么是 InkEcho
+*原创示例《潮线校时》，书桌实机截图。*
 
-小说问答和续写真正困难的地方，不是生成一段文字，而是让模型知道：
+## 你可以用它做什么
 
-- 这句话来自哪一章原文；
-- 某个设定在剧情推进后是否发生变化；
-- 当前创作不能误用未来剧情；
-- 用户上传的原文和模型服务之间应该如何隔离。
+- **阅读**：导入 TXT、Markdown、HTML、DOCX、EPUB、FB2 或文本 PDF；章节定位、长章分页、阅读进度恢复。
+- **聊原作**：选中一段即可提问，点击回答中的出处回到原文。书桌仅使用当前阅读范围，不主动读入后文。
+- **写自己的故事**：读到页末续写，或从选段开启改写。查找前文、指定参考片段、修改和采纳建议；原作始终只读。
+- **放心改稿**：分支相互独立，保存、版本记录、恢复、撤销与 Markdown 导出。未采纳建议可以下载或在同版手稿中恢复；长段逐字重复提供可点击的提示，由作者决定是否保留。
 
-InkEcho 围绕这些边界构建了“小说空间 → 原文索引 → 审查记忆 → 创作会话”的工作流。
+上传、阅读、原文搜索和手稿管理不需要模型。
 
-## 核心能力
-
-- **小说空间**：上传 TXT、Markdown、HTML、DOCX、EPUB、FB2 或 PDF，每部小说拥有独立的原文、索引、记忆和创作项目。
-- **原作问答**：按章节、人物、事件和设定检索有限原文片段，回答保留章节引用和依据核验状态。
-- **非照抄式续写**：以当前章节、场景目标、角色设定和已核对依据组织上下文，自动隔离未来剧情。
-- **结构化记忆**：模型提取人物、关系、世界规则、物品和剧情事实；每条记忆都保留章节来源，并允许同一知识随时间演化。
-- **后台构建**：全文记忆构建支持 checkpoint、断点续跑、流式预览和实时 token / 时间 / 完成度指标。
-- **多模型服务**：支持 Ollama、OpenAI、Azure OpenAI 和自定义 OpenAI-compatible / Azure-compatible 节点。
-- **本地优先**：小说原文、章节索引、记忆和项目数据默认保存在 `.inkecho-data/`，不会被 Git 跟踪。
-
-## 运行
+## 快速开始
 
 需要 Python 3.11+。
 
 ```bash
-python3 -m venv .venv
+git clone https://github.com/Silent-Rain02/inkecho.git
+cd inkecho
+python -m venv .venv
+# macOS / Linux
 source .venv/bin/activate
-pip install -r requirements.txt
-python3 server.py
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python server.py
 ```
 
-打开 <http://127.0.0.1:5174>。
+访问 [http://127.0.0.1:5173](http://127.0.0.1:5173)，导入自己有权使用的作品，或点击「试读《潮线校时》」体验。
 
-纯前端结构位于 `frontend/`，但需要模型服务和小说解析时，应通过 `server.py` 启动完整应用。
+## 如何连接模型
 
-## 配置模型
+复制 `.env.example` 为 `.env`。默认使用本机 Ollama，也兼容 OpenAI、Azure、llama.cpp、LM Studio、vLLM 等服务。
 
-复制配置模板：
-
-```bash
-cp .env.example .env
-```
-
-### 本地 Ollama
+**本地模型示例**
 
 ```dotenv
 INK_ECHO_PROVIDER=ollama
@@ -58,91 +46,31 @@ INK_ECHO_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
 INK_ECHO_OLLAMA_MODEL=qwen3:8b
 ```
 
-### 自定义兼容节点
+模型需要先在本机运行。若使用 OpenAI-compatible 服务，设置对应的 base URL、模型名和授权 key；详见 [配置示例](.env.example)。小模型建议至少 4B，复杂长篇创作更依赖模型的理解与写作能力。可选的免费路由受实际配额和可用性限制，不配置付费 fallback。
 
-自定义节点使用 Azure OpenAI SDK 兼容协议。`custom_azure` 是当前配置的内部兼容标识，界面统一将它展示为“自定义节点”。
+默认流式生成，支持停止；未完成的预览不会自动变成手稿。只支持非流式响应的服务可设 `INK_ECHO_STUDIO_STREAM=0`。远程模型会收到本轮任务需要的文本，请只传送有权使用的内容。
 
-```dotenv
-INK_ECHO_PROVIDER=custom_azure
-INK_ECHO_CUSTOM_AZURE_API_KEY=your_key
-INK_ECHO_CUSTOM_AZURE_ENDPOINT=https://your-endpoint.example/v1
-INK_ECHO_CUSTOM_AZURE_MODEL=your-model
-INK_ECHO_CUSTOM_AZURE_LOGID=your_logid
-```
+## 写作与参考
 
-也可以选择 `openai`、`azure` 或 `compatible`。真实密钥、endpoint、logid 和本地小说路径只放在 `.env`，不要提交到 GitHub。
+在手稿中点击「查前文」，或选中一段使用 Alt+Shift+F，查看起点以前的原文。找到相关内容后，可加入最多三处下次续写参考；成功起草后清空，也可以主动复用本次参考。
 
-## 小说知识空间
+逐字重复提示只比对可见原作、本分支已保存手稿与续写建议（50 个汉字或 80 个非空白字符起），不会自动阻止采纳。不调用额外模型，也不是事实或版权核查。
 
-你可以在界面中直接上传小说，也可以通过 `.env` 指定默认原文：
+手稿的「版本记录」允许查看和下载历史正文；恢复旧版会新增一版，不覆盖当前版本。浏览器中的未采纳建议与正式手稿分离，旧版建议只能下载，不会进入新版手稿。
 
-```dotenv
-INK_ECHO_SOURCE_NAME=蛊真人
-INK_ECHO_SOURCE_FILE=/absolute/path/to/novel.txt
-```
+## 数据与边界
 
-解析完成后，建议按以下顺序使用：
+- **本地优先**：原文与手稿保存于 `.inkecho-data/`（可配置 `INK_ECHO_DATA_DIR`），新版手稿及版本位于 `studio.sqlite3`。不要提交私人作品、运行数据或密钥。
+- **备份与迁移**：先保存手稿、下载未采纳建议，停止服务后复制完整数据目录，在新机器的空数据目录恢复后启动。浏览器临时副本和模型配置不会随数据目录迁移；原 EPUB/PDF 文件请另行保留。不要直接覆盖现有数据。
+- **阅读边界**：新版书桌按原文版本、当前揭示位置和稿件版本限制上下文。旧版对话、原作搜索及空间记忆等工具不等同于严格阅读模式。
+- **能力边界**：引用可定位不代表结论必然正确；扫描 PDF 暂不支持 OCR；连通模型不代表长篇叙事一致性已解决。实验性的历史检索策略不作为默认质量承诺。
 
-1. 在“原作资料”确认章节识别和原文片段；
-2. 在“空间记忆”先运行小样本审查；
-3. 通过审查后，再启动全文记忆构建；
-4. 回到“工作台”进行内容问答或续写。
+## 开发
 
-## 记忆构建逻辑
+`server.py` 是本地 HTTP 入口，`frontend/` 提供书桌，`inkecho/` 实现解析、检索、稿件和版本管理。进阶记忆架构见 [设计说明](docs/ECPHORY_MEMORY_ARCHITECTURE.md)，协作约定见 [AGENTS.md](AGENTS.md)。
 
-InkEcho 的记忆层参考 EcphoryRAG / Mem0 的增量记忆思路，但实现直接维护在本仓库：
-
-1. 将章节拆成带编号的原文证据片段；
-2. 模型只生成原子事实并选择证据编号；
-3. 本地校验实体、类别、时间边界和逐字证据；
-4. 通过独立审查后写入章节 checkpoint；
-5. 以实体、关系、时间和多信号召回支持问答与续写。
-
-记忆不会把变化中的知识压成单一最终值。例如某项排名前后不同，系统会保留不同章节的事实，并在续写时按当前章节截止点过滤未来信息。记忆构建页面默认显示模型 memory，规则索引默认收起；每次模型调用都会更新输入 / 输出 / 总 token、token per minute、已用时间、预计总 token、剩余 token 和预计完成时间。
-
-小样本 harness：
-
-```bash
-python3 scripts/memory_extraction_harness.py --dry-run
-python3 scripts/memory_extraction_harness.py
-```
-
-评估报告和架构说明位于 [`docs/`](docs/)。中间产物只写入 `.inkecho-data/`。
-
-## 代码结构
-
-```text
-.
-├── server.py                 # HTTP API、上传解析、模型适配和静态资源入口
-├── inkecho/                  # 后端领域模块
-│   ├── memory_extraction.py  # 提示词、证据校验和审查规则
-│   ├── reviewed_memory_pipeline.py
-│   └── ecphory_memory.py     # 持久化记忆和多信号召回
-├── frontend/                 # index.html / app.js / styles.css
-├── tests/                    # 后端、前端契约和记忆算法测试
-├── scripts/                  # 小样本 harness、评估和审计工具
-├── docs/                     # 架构、评估和交接文档
-├── evals/                    # 可复现的评估数据集
-└── assets/                   # README 和产品使用的静态素材
-```
-
-## 验证
-
-```bash
-node --check frontend/app.js
-python3 -m py_compile server.py inkecho/*.py tests/*.py
-python3 -m unittest discover -s tests -p 'test_*.py'
-git diff --check
-```
-
-GitHub Actions 会运行同一套测试、HTTP smoke test 和前端语法检查。
-
-## 数据边界
-
-- `.env`、`.inkecho-data/`、本地小说原文和运行日志不会提交。
-- 远程模型只接收完成当前任务所需的有限原文片段和上下文，不接收完整小说文件。
-- 原作依据、模型 memory、规则索引和用户手动笔记在产品中保持可区分。
+产品验收以真实阅读、写作、保存与恢复流程为准。测试只是工程门禁，不是内容质量指标。主分支只保留产品源码、必要资源与文档；回归测试、临时评测样本和运行日志留在本地。CI 仅验证依赖安装、Python/JavaScript 语法及服务启动。
 
 ## License
 
-License 待项目稳定后确定。
+代码许可证待项目所有者确定。使用第三方作品须遵循其权利与许可。

@@ -3,12 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="InkEcho：让经典角色与你继续对话。" />
+    <meta name="description" content="InkEcho：阅读原作，沿着读到的地方写一条自己的故事线。" />
     <title>InkEcho · 文学对话创作台</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Noto+Serif+SC:wght@400;500;600;700;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=27" />
+    <link rel="stylesheet" href="styles.css?v=28" />
+    <link rel="stylesheet" href="folio.css?v=5" />
   </head>
   <body>
     <div class="aurora-field" aria-hidden="true">
@@ -25,7 +23,7 @@
       </a>
       <div class="atlas-current-novel">
         <span class="atlas-ready-dot" aria-hidden="true"></span>
-        <span class="workspace-novel-name" id="workspaceNovelName">当前小说：蛊真人</span>
+        <span class="workspace-novel-name" id="workspaceNovelName">尚未打开作品</span>
         <select class="workspace-novel-select" id="workspaceNovelSelect" aria-label="快速切换小说知识空间"></select>
       </div>
       <div class="topbar-actions">
@@ -110,39 +108,8 @@
       </section>
 
       <section class="workspace-pages" id="workspacePages" aria-live="polite">
-        <section class="workspace-page atlas-home-page" id="workspacePageHome" role="tabpanel" data-workspace-page="home" aria-labelledby="atlasHomeTitle">
-          <div class="atlas-home-copy">
-            <span class="section-kicker">STORY ATLAS / <span id="atlasHomeNovelName">蛊真人</span></span>
-            <h2 id="atlasHomeTitle"><span>让故事、</span> <span>原作与记忆，</span><br /><span>在同一片星图中流动。</span></h2>
-            <p>选择此刻最想完成的任务。模型配置、解析细节与项目管理会在需要时出现。</p>
-          </div>
-          <div class="atlas-bento" aria-label="开始使用 InkEcho">
-            <button class="atlas-bento-card atlas-bento-primary" type="button" data-atlas-task="续写">
-              <span class="atlas-card-kicker">PRIMARY / CONTINUE</span><span class="atlas-card-arrow">↗</span>
-              <strong>续写下一幕</strong>
-              <small>承接当前项目、场景线索和最近对话继续创作。</small>
-            </button>
-            <button class="atlas-bento-card" type="button" data-atlas-task="问答">
-              <span class="atlas-card-kicker">SOURCE</span><span class="atlas-card-arrow">↗</span>
-              <strong>内容问答</strong>
-              <small>查人物、设定、势力与剧情依据。</small>
-            </button>
-            <button class="atlas-bento-card" type="button" data-atlas-view="source">
-              <span class="atlas-card-kicker">READER</span><span class="atlas-card-arrow">↗</span>
-              <strong>章节浏览</strong>
-              <small id="atlasHomeSourceStats">正在读取原作章节……</small>
-            </button>
-            <button class="atlas-bento-card atlas-bento-memory" type="button" data-atlas-view="memory">
-              <span class="atlas-card-kicker">KNOWLEDGE SPACE</span><span class="atlas-card-arrow">↗</span>
-              <strong>小说知识空间</strong>
-              <small>人物关系、世界规则、关键事件和二创约定集中维护。</small>
-            </button>
-          </div>
-          <div class="atlas-home-status">
-            <span class="atlas-ready-dot" aria-hidden="true"></span>
-            <span id="atlasHomeSourceStatus">正在检查当前小说空间</span>
-            <button type="button" data-atlas-view="library">切换或上传小说 →</button>
-          </div>
+        <section class="workspace-page" id="workspacePageHome" role="tabpanel" data-workspace-page="home" aria-label="书桌">
+          <div id="folio" aria-live="off"><p>正在打开书架…</p></div>
         </section>
         <section class="workspace-page" id="workspacePageLibrary" role="tabpanel" data-workspace-page="library" aria-labelledby="libraryPageTitle">
           <div class="page-heading library-page-heading">
@@ -662,14 +629,14 @@
             <p class="model-settings-note">先选择服务，再确认模型名称；修改会自动保存在当前项目。</p>
             <select id="providerSelect" aria-label="选择模型服务">
               <option value="custom_azure">自定义节点 · Azure-compatible</option>
-              <option value="ollama">Ollama · 本地模型</option>
+              <option value="ollama" selected>Ollama · 本地模型</option>
               <option value="openai">OpenAI</option>
               <option value="azure">Azure OpenAI</option>
               <option value="compatible">OpenAI-compatible</option>
             </select>
             <div class="field-input model-input">
               <span>✦</span>
-              <input id="modelName" list="modelOptions" type="text" maxlength="160" value="gpt-5-mini-2025-08-07" aria-label="模型名称" />
+              <input id="modelName" list="modelOptions" type="text" maxlength="160" value="qwen3:8b" aria-label="模型名称" />
             </div>
             <datalist id="modelOptions"></datalist>
             <p class="provider-description" id="providerDescription">读取 .env 中的自定义节点地址和密钥。</p>
@@ -1241,6 +1208,7 @@
       </form>
     </dialog>
     <div class="toast" id="toast" role="status"></div>
-  <script src="app.js?v=41"></script>
+  <script src="app.js?v=42"></script>
+    <script src="folio.js?v=5"></script>
   </body>
 </html>

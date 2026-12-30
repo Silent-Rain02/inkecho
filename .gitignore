@@ -6,3 +6,7 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .inkecho-data/
+.venv-*/
+
+# Local-only checks and fixtures
+/tests/
