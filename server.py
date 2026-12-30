@@ -4538,6 +4538,8 @@ def studio_endpoint(path, data, verb, *, emit=None, cancelled=None, upstream=Non
                            "next_offset":end if end<len(chapter.text) else None,"text":chapter.text[start:end]}}
     if path == "draft":
         return {"draft":store.get(book,data.get("draft_id")) if verb=="GET" else store.edit(book,data)}
+    if verb == "GET" and path == "history":
+        return store.history(book,data)
     if verb == "POST" and path == "search":
         book.check_revision(data.get("source_revision"))
         draft = store.get(book,data.get("draft_id"))
@@ -5029,7 +5031,7 @@ class InkEchoHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
-        if parsed.path in {"/api/studio/book", "/api/studio/chapter", "/api/studio/draft"}:
+        if parsed.path in {"/api/studio/book", "/api/studio/chapter", "/api/studio/draft", "/api/studio/history"}:
             try:
                 data = {k:v[0] for k,v in parse_qs(parsed.query).items()}
                 self.send_json({"ok": True, **studio_endpoint(parsed.path.rsplit("/",1)[1],data,"GET")})

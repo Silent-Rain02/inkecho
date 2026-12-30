@@ -572,6 +572,32 @@ class Manuscripts:
               FROM draft d JOIN version v ON d.id=v.id AND d.revision=v.revision
               WHERE d.space=? AND d.source=? ORDER BY d.rowid DESC""",(book.id,book.revision))]
 
+    def history(self, book, data):
+        """Read bounded revision metadata or one exact saved version."""
+        book.check_revision(data.get("source_revision"))
+        with closing(self.connection()) as con:
+            con.execute("BEGIN")
+            current = self._get(con, book, data.get("draft_id"))
+            if str(data.get("expected_revision")) != str(current["revision"]):
+                raise Conflict("稿件已在其他页面修改，请刷新后重试")
+            key = current["id"]
+            if "version" in data:
+                rev = int(data["version"])
+                row = con.execute("SELECT revision,title,text FROM version WHERE id=? AND revision=?",
+                                  (key, rev)).fetchone()
+                if row is None:
+                    raise ValueError("本稿没有该版本")
+                return {"version":dict(row), "current_revision":current["revision"]}
+            before = int(data.get("before", current["revision"] + 1))
+            if not 1 <= before <= current["revision"] + 1:
+                raise ValueError("版本位置已失效")
+            rows = con.execute("""SELECT revision,title,length(text) AS characters,substr(text,-70) AS excerpt
+                                  FROM version WHERE id=? AND revision<?
+                                  ORDER BY revision DESC LIMIT 21""", (key,before)).fetchall()
+            return {"versions":[dict(row) for row in rows[:20]],
+                    "next_before": rows[19]["revision"] if len(rows)>20 else None,
+                    "current_revision":current["revision"]}
+
     def remove_space(self, space):
         if self.path.exists():
             with closing(self.connection()) as con, con:
@@ -581,7 +607,7 @@ class Manuscripts:
     def edit(self, book, data):
         book.check_revision(data.get("source_revision"))
         act = data.get("action")
-        if act not in {"create","save","accept","undo","fork"}:
+        if act not in {"create","save","accept","undo","fork","restore"}:
             raise ValueError("未知的稿件操作")
         title, text = data.get("title"), data.get("text")
         if title is not None and (not isinstance(title,str) or not 0 < len(title.strip()) <= 100):
@@ -615,6 +641,16 @@ class Manuscripts:
                     if not row:
                         raise ValueError("没有更早的版本可撤销")
                     title,text,prev = row
+                elif act == "restore":
+                    target = data.get("version")
+                    if type(target) is not int or not 1 <= target < old["revision"] or title is not None or text is not None:
+                        raise ValueError("请选择本稿的历史版本")
+                    row = con.execute("SELECT title,text FROM version WHERE id=? AND revision=?",
+                                      (key,target)).fetchone()
+                    if not row:
+                        raise ValueError("本稿没有该版本")
+                    title,text = row
+                    # Keep the previously active revision for ordinary undo.
                 else:
                     if text is None and title is None:
                         raise ValueError("缺少要保存的内容")

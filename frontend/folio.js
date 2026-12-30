@@ -325,7 +325,7 @@
     area.value=S.edit;
     return el("div",{},actions,el("section",{className:"f-readpad"},el("div",{className:"f-draft-title"},el("h2",{},d.title),el("details",{className:"f-menu f-draft-menu"},el("summary",{"aria-label":"手稿操作"},"···"),el("div",{},
       button("重命名",run(async()=>{let title=window.prompt("手稿名",d.title)?.trim();if(title&&title!==d.title)await mutate("save",S.edit,title.slice(0,80));})),
-      button("导出 Markdown",exportManuscript),button("另存为分支",run(forkDraft))))),
+      button("版本记录",run(draftHistory)),button("导出 Markdown",exportManuscript),button("另存为分支",run(forkDraft))))),
       el("div",{className:"f-manuscript-origin"},button("原作 · "+(chapterLabel(b,d.chapter_id)||"手稿起点")+" ›",run(()=>peekSource()),"f-text"),button("查前文",run(searchPrevious),"f-text f-source-search",{"aria-label":"查前文","aria-keyshortcuts":"Alt+Shift+F",title:"查前文（Alt+Shift+F）"}),el("small",{},d.parent_id?"分支手稿":"从此处另写，不改动原作")),
       referenceTray(),
       S.conflict?el("div",{id:"f-conflict",className:"f-recovery",role:"alert"},"此稿已在另一页面更新，本页文字仍在。",button("查看最新稿",run(recoverConflict),"f-text"),button("下载本页",()=>downloadManuscript(d.title+" · 本页",S.edit),"f-text")):null,
@@ -376,7 +376,7 @@
       status("已另存为分支；原手稿未改动。");
     }
   }
-  async function mutate(action,text,title,fromAsk=false){
+  async function mutate(action,text,title,fromAsk=false,version=null){
     if(writing)throw Error("正在保存，请稍候。");
     if(S.busy&&!fromAsk){cancelGeneration();render();}
     if(!fromAsk)S.partial=null;
@@ -384,12 +384,12 @@
     const t=S.screen, priorEdit=S.edit, priorReply=S.reply, priorEditing=S.editingCandidate, key=recoveryKey(d,b);writing=true;
     if(sel("f-editor"))sel("f-editor").readOnly=true;if(sel("f-save"))sel("f-save").disabled=true;if(sel("f-undo"))sel("f-undo").disabled=true;
     try{const {draft}=await api("/api/studio/draft",{action,novel_space_id:b.id,source_revision:b.revision,chapter_id:d.chapter_id,draft_id:d.id,expected_revision:d.revision,
-        ...(text!==undefined?{text}:{}),...(action==="fork"?{title:Array.from(d.title).slice(0,90).join("")+" · 分支"}:(title?{title}:{}))});
+        ...(version!=null?{version}:{}),...(text!==undefined?{text}:{}),...(action==="fork"?{title:Array.from(d.title).slice(0,90).join("")+" · 分支"}:(title?{title}:{}))});
       if(t!==S.screen || S.draft?.id!==d.id)return;
       const concurrentEdit=S.edit!==priorEdit?S.edit:null;try{if(action!=="fork")localStorage.removeItem(key);}catch{}populateDraft(draft);if(concurrentEdit!=null){S.edit=concurrentEdit;workingCopy();}
 
       if(action==="accept"&&S.turns.length)S.turns.at(-1).note="已采纳到手稿。";
-      S.reply=action==="save"?priorReply:null;S.editingCandidate=action==="save"&&priorEditing;S.conversationId=null;if(action==="fork"){S.turns=[];S.question="";}await bookAgain(b.id);writing=false;render();status(({save:"已保存",accept:"已采纳，可撤销",undo:"已撤销上次保存",fork:"已打开新分支"})[action]);
+      S.reply=action==="save"?priorReply:null;S.editingCandidate=action==="save"&&priorEditing;S.conversationId=null;if(action==="fork"||action==="restore"){S.turns=[];S.question="";}await bookAgain(b.id);writing=false;render();status(({save:"已保存",accept:"已采纳，可撤销",undo:"已撤销上次保存",fork:"已打开新分支",restore:"已恢复为新版本，可撤销"})[action]);
     }catch(e){if(e.message.includes("稿件已在其他页面修改")){if(t===S.screen){S.conflict=true;workingCopy();render();sel("f-conflict")?.scrollIntoView({block:"nearest"});}}throw e;
     }finally{writing=false;if(sel("f-editor"))sel("f-editor").readOnly=false;if(sel("f-save"))sel("f-save").disabled=!dirty();if(sel("f-undo"))sel("f-undo").disabled=dirty()||S.draft?.can_undo===false;}
   }
@@ -398,6 +398,50 @@
     const body=el("div",{className:"f-peek-body"}),close=button(backLabel,()=>dialog.close(),"f-outline");
     dialog.append(el("header",{},el("h2",{},title),close),body);
     dialog.addEventListener("close",()=>dialog.remove());root.append(dialog);dialog.showModal();return {dialog,body};
+  }
+  async function draftHistory(){
+    const b=S.book,d=S.draft;if(!b||!d||S.busy||writing)return;
+    root.querySelector(".f-draft-menu[open]")?.removeAttribute("open");
+    const area=sel("f-editor"),position=area?{start:area.selectionStart,end:area.selectionEnd,direction:area.selectionDirection,x:window.scrollX,y:window.scrollY}:null;
+    let restoring=false;
+    const {dialog,body}=paperDialog("版本记录");dialog.classList.add("f-history-dialog");
+    dialog.addEventListener("close",()=>requestAnimationFrame(()=>{
+      if(restoring||!position||S.draft?.id!==d.id||S.draft?.revision!==d.revision)return;
+      const editor=sel("f-editor");if(!editor)return;
+      if(!matchMedia("(max-width:760px),(pointer:coarse)").matches)editor.focus({preventScroll:true});
+      editor.setSelectionRange(position.start,position.end,position.direction);window.scrollTo({left:position.x,top:position.y,behavior:"instant"});
+    }));
+    const scope={novel_space_id:b.id,source_revision:b.revision,draft_id:d.id,expected_revision:d.revision};
+    let epoch=0,rows=[],next=null;
+    const live=()=>dialog.open&&dialog.isConnected&&S.draft?.id===d.id&&S.draft?.revision===d.revision;
+    const textFor=v=>v.revision===d.revision?"当前版本":"版本 "+v.revision;
+    function failure(e){body.replaceChildren(el("p",{role:"alert"},e.message||"版本记录暂不可用。"));}
+    function list(){
+      body.replaceChildren(el("div",{className:"f-history-list"},rows.map(v=>button([el("strong",{},textFor(v)),el("span",{},v.title+" · "+v.characters+" 字"),
+          v.excerpt?el("span",{className:"f-history-excerpt"},(v.characters>70?"…":"")+v.excerpt):null],run(()=>detail(v)),"f-history-row"))));
+      if(next!=null)body.append(button("更多版本",run(()=>read(next)),"f-text"));
+    }
+    async function read(before=null){
+      const t=++epoch;
+      try{const r=await api(endpoint("history",{...scope,...(before!=null?{before}:{})}));if(!live()||t!==epoch)return;
+        rows.push(...r.versions);next=r.next_before;list();
+      }catch(e){if(live()&&t===epoch)failure(e);}
+    }
+    async function detail(v){
+      const t=++epoch;body.textContent="正在读取…";
+      try{const {version}=await api(endpoint("history",{...scope,version:v.revision}));if(!live()||t!==epoch)return;
+        const blocked=dirty()||!!S.reply||!!S.partial||S.busy||writing;
+        const restore=button("恢复为新版本",run(async()=>{
+          if(!live()||dirty()||S.reply||S.partial||S.busy||writing)return;
+          restoring=true;dialog.close();await mutate("restore",undefined,undefined,false,version.revision);
+        }),"f-primary",{disabled:blocked});
+        body.replaceChildren(el("div",{className:"f-history-top"},button("‹ 版本记录",()=>{++epoch;list();},"f-text"),button("下载此版本",()=>downloadManuscript(version.title,version.text),"f-text")),
+          el("h3",{},version.title),el("small",{className:"f-muted"},textFor(version)),
+          ... (version.revision!==d.revision?[el("div",{className:"f-history-actions"},restore,el("small",{className:"f-muted"},blocked?"请先保存手稿或处理续写建议。":"当前版本仍会保留。"))]:[]),
+          el("div",{className:"f-prose f-history-text"},version.text||"（空白手稿）"));
+      }catch(e){if(live()&&t===epoch)failure(e);}
+    }
+    body.textContent="正在读取…";await read();
   }
   function searchPrevious(){
     const b=S.book,d=S.draft;if(!b||!d)return;

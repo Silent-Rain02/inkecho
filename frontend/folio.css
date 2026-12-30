@@ -220,3 +220,16 @@ body[data-workspace-view=home] .toast{display:none;}
   #folio .f-candidate-actions button,#folio .f-close-chat{min-width:44px}
   #folio button.f-send{flex-basis:44px;width:44px;height:44px;min-height:44px;touch-action:manipulation}
 }
+
+/* Saved versions are browsed only from the manuscript's overflow menu. */
+#folio .f-history-list{display:grid;gap:4px}
+#folio .f-history-row{display:grid;text-align:left;gap:4px;padding:10px 4px;border-bottom:1px solid var(--folio-line);min-height:48px}
+#folio .f-history-row strong{color:var(--folio-green);font-size:14px}
+#folio .f-history-row span{font-size:13px;color:var(--folio-muted);overflow-wrap:anywhere}
+#folio .f-history-top,#folio .f-history-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#folio .f-history-actions{justify-content:flex-start;margin:12px 0}
+#folio .f-history-text{white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid var(--folio-line);margin-top:15px;padding-top:14px}
+@media(max-width:760px),(pointer:coarse){#folio .f-history-dialog button{min-height:44px;touch-action:manipulation}}
+
+#folio .f-history-row{min-width:0}
+#folio .f-history-row .f-history-excerpt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--folio-ink);font-weight:400;font-size:14px}
