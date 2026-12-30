@@ -3284,7 +3284,7 @@ async function removeNovelSpace(spaceId) {
   const linkedMessage = linkedProjects.length
     ? `\n关联的 ${linkedProjects.length} 个创作项目会保留，并改为关联默认小说空间。`
     : "";
-  if (!window.confirm(`移除小说知识空间「${space.name}」吗？\n原始文件、章节索引和空间记忆都会从本机移除。${linkedMessage}`)) return;
+  if (!window.confirm(`移除小说知识空间「${space.name}」吗？\n原文、章节索引、空间记忆和新版书桌的全部手稿与历史版本都会移除。浏览器中的本作品临时副本也会清除。请先导出需要保留的内容。${linkedMessage}`)) return;
   if (space.id === getCurrentNovelSpaceId() && !confirmNovelMemorySpaceSwitch(defaultNovelSpaceId)) return;
   try {
     const response = await fetchWithTimeout("/api/novels/remove", {
@@ -3317,6 +3317,7 @@ async function removeNovelSpace(spaceId) {
     updateProviderUI();
     renderNovelSpaceLibrary();
     loadNovelSpaceMemory(activeNovelSpaceId);
+    window.dispatchEvent(new CustomEvent("ink:removed", {detail:{id:space.id}}));
     showToast(`已移除「${space.name}」知识空间`);
   } catch (error) {
     showToast(error?.message || "小说空间移除失败");

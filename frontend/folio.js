@@ -29,12 +29,14 @@
   const S={books:[],book:null,chapter:null,tab:"read",draft:null,edit:"",echo:false,mode:"ask",question:"",selected:"",reply:null,
     busy:false,loading:true,importing:false,loaded:false,msg:"",err:"",screen:0,request:0,anchor:null,bookError:false,turns:[],conversationId:null,selectionRect:null,editingCandidate:false,pendingPrompt:"",partial:null,controller:null,authorReferences:[]};
   const PAGE_SIZE=6000;
+  const removedBooks=new Set();
   const dirty=()=>!!S.draft && S.edit!==S.draft.text;
   const tabToken=(()=>{try{let t=sessionStorage.getItem("inkecho.working.tab");if(!t){t=crypto.randomUUID();sessionStorage.setItem("inkecho.working.tab",t);}return t;}catch{return Math.random().toString(36).slice(2);}})();
   const recoveryPrefix=(d,b=S.book)=>"inkecho.working."+b.id+"."+b.revision+"."+d.id+".";
   const recoveryKey=(d,b=S.book)=>recoveryPrefix(d,b)+d.revision+"."+tabToken;
   function workingCopy(){
     if(!S.book||!S.draft)return true;
+    if(removedBooks.has(S.book.id)){S.recoveryError=true;return false;}
     const key=recoveryKey(S.draft);
     try{
       if(dirty())localStorage.setItem(key,JSON.stringify({text:S.edit,title:S.draft.title,date:Date.now()}));
@@ -48,11 +50,110 @@
       return copies.sort((a,b)=>b.date-a.date)[0]||null;
     }catch{return null;}
   }
+  // A completed suggestion is not a manuscript revision. Keep local recovery
+  // scoped to the exact source, branch, anchor, saved revision AND browser tab.
+  const proposalScope=(b=S.book,d=S.draft)=>b&&d?{book:b.id,source:b.revision,draft:d.id,revision:d.revision,chapter:d.chapter_id,bound:d.visible_until??null}:null;
+  const sameProposalScope=(a,b)=>!!a&&!!b&&["book","source","draft","revision","chapter","bound"].every(k=>a[k]===b[k]);
+  const proposalStem=s=>"inkecho.proposal.v1."+s.book+"."+s.source+"."+s.draft+".";
+  const proposalPrefix=s=>proposalStem(s)+s.revision+".";
+  let proposalTab=(()=>{try{return sessionStorage.getItem("inkecho.proposal.tab")||tabToken;}catch{return tabToken;}})();
+  const proposalKey=(s,tab=proposalTab)=>proposalPrefix(s)+tab;
+  const sameProposalIdentity=(a,b)=>!!a&&!!b&&["book","source","draft","chapter","bound"].every(k=>a[k]===b[k]);
+  const proposalCurrent=()=>sameProposalScope(S.proposalScope,proposalScope());
+  const usableProposal=(r,scope)=>r?.schema===1&&sameProposalScope(r.scope,scope)&&typeof r.reply?.answer==="string"&&cpLength(r.reply.answer)<=120000&&
+    (!r.reply.sources||Array.isArray(r.reply.sources))&&(!r.reply.authorReferences||Array.isArray(r.reply.authorReferences));
+  function writeProposal(){
+    if(S.mode!=="write"||!S.reply||!proposalCurrent())return false;
+    if(removedBooks.has(S.book.id)){S.proposalStorageError=true;return false;}
+    const {answer,prompt,truncated,authorEdited,trimmedPrefix,sources,literal_repeat,authorReferences,referenceRevision}=S.reply;
+    try{
+      const rec={schema:1,scope:S.proposalScope,time:Date.now(),reply:{answer,prompt,truncated,authorEdited,trimmedPrefix,sources,literal_repeat,authorReferences,referenceRevision}};
+      const encoded=JSON.stringify(rec);if(!usableProposal(rec,proposalScope())||encoded.length>900000)throw Error("proposal too large");
+      let key=proposalKey(S.proposalScope);
+      const existing=localStorage.getItem(key);
+      // Duplicated browser tabs may inherit sessionStorage. Never overwrite
+      // a locally changed copy that is no longer the one this page opened.
+      if(existing!==null&&(key!==S.proposalStoredKey||existing!==S.proposalStoredRaw)){
+        proposalTab=crypto.randomUUID();sessionStorage.setItem("inkecho.proposal.tab",proposalTab);key=proposalKey(S.proposalScope);
+      }
+      localStorage.setItem(key,encoded);S.proposalStoredKey=key;S.proposalStoredRaw=encoded;S.proposalStorageError=false;return true;
+    }catch{S.proposalStorageError=true;return false;}
+  }
+  function proposalBackedUp(){
+    try{return !!S.reply&&!!S.proposalStoredKey&&localStorage.getItem(S.proposalStoredKey)===S.proposalStoredRaw&&
+      JSON.parse(S.proposalStoredRaw)?.reply?.answer===S.reply.answer;}catch{return false;}
+  }
+  function removeProposal(scope=S.proposalScope){
+    if(scope)try{
+      const key=S.proposalStoredKey;
+      if(key?.startsWith(proposalPrefix(scope))&&localStorage.getItem(key)===S.proposalStoredRaw)localStorage.removeItem(key);
+    }catch{}
+    S.proposalStoredKey=null;S.proposalStoredRaw=null;
+  }
+  function ignoredProposal(record,kind,save=false){
+    try{
+      const key="inkecho.proposal.ignore."+proposalStem(record.scope)+kind,stamp=record.recordKey+"|"+record.time;
+      if(save){sessionStorage.setItem(key,stamp);return true;}
+      return sessionStorage.getItem(key)===stamp;
+    }catch{return false;}
+  }
+  function loadProposal(scope=proposalScope()){
+    if(!scope)return;
+    const own=proposalKey(scope);
+    S.foreignProposal=null;S.olderProposal=null;
+    // Another tab may be actively editing. Offer a copy, never take it over.
+    // A different manuscript revision is eligible ONLY for text download.
+    try{
+      const raw=localStorage.getItem(own),r=raw?JSON.parse(raw):null;
+      if(usableProposal(r,scope)){restoreProposal(r,own,raw);return;}
+      const stem=proposalStem(scope),records=[],older=[];
+      for(let i=0;i<localStorage.length;i++){
+        const key=localStorage.key(i);if(key===own||!key.startsWith(stem))continue;
+        const saved=getLocal(key);
+        if(usableProposal(saved,scope)){const copy={...saved,recordKey:key};if(!ignoredProposal(copy,"foreign"))records.push(copy);}
+        else if(sameProposalIdentity(saved?.scope,scope)&&Number.isInteger(saved.scope.revision)&&saved.scope.revision<scope.revision&&usableProposal(saved,saved.scope)){
+          const copy={...saved,recordKey:key};if(!ignoredProposal(copy,"old"))older.push(copy);
+        }
+      }
+      S.foreignProposal=records.sort((a,b)=>b.time-a.time)[0]||null;
+      S.olderProposal=older.sort((a,b)=>b.time-a.time)[0]||null;
+    }catch{}
+  }
+  function restoreProposal(record,key=null,raw=null){
+    if(!usableProposal(record,proposalScope()))return;
+    S.reply={...record.reply};
+    // Cached reference metadata is only a locator, not an authority. Keep
+    // the text if a malformed reference is encountered; do not display it.
+    const origin=S.book.chapters.find(c=>c.id===S.draft.chapter_id);
+    const scopedSource=r=>{
+      const ch=S.book.chapters.find(c=>c.id===r?.chapter_id);
+      if(!origin||!ch)return false;
+      const bound=ch.id===origin.id?Math.min(ch.characters,S.draft.visible_until??ch.characters):ch.characters;
+      return ch.ordinal<=origin.ordinal&&typeof r.quote==="string"&&Number.isInteger(r.offset)&&r.offset>=0&&r.offset+cpLength(r.quote)<=bound;
+    };
+    S.reply.sources=(S.reply.sources||[]).filter(scopedSource);
+    S.reply.authorReferences=(S.reply.authorReferences||[]).filter(r=>scopedSource(r)&&r.draft_id===S.draft.id&&r.source_revision===S.book.revision);
+    S.proposalScope=record.scope;S.proposalStoredKey=key;S.proposalStoredRaw=raw;S.recoveredProposal=true;S.proposalStorageError=false;
+    S.editingCandidate=false;S.foreignProposal=null;S.conversationId=null;
+  }
+  function proposalRecovery(d){
+    if(S.reply||S.partial)return null;
+    const r=S.foreignProposal,old=S.olderProposal;
+    if(usableProposal(r,proposalScope()))return el("div",{className:"f-recovery f-proposal-recovery"},"另一个页面有同版未采纳建议。",
+      button("恢复副本",()=>{restoreProposal(r);writeProposal();render();},"f-text"),
+      button("下载建议",()=>downloadManuscript(d.title+" · 未采纳建议",r.reply.answer),"f-text"),
+      button("忽略",()=>{ignoredProposal(r,"foreign",true);S.foreignProposal=null;render();},"f-text"));
+    if(sameProposalIdentity(old?.scope,proposalScope())&&usableProposal(old,old.scope))return el("div",{className:"f-recovery f-proposal-recovery"},"旧版有未采纳建议，仅供下载。",
+      button("下载旧建议",()=>downloadManuscript(d.title+" · 旧版建议",old.reply.answer),"f-text"),
+      button("忽略",()=>{ignoredProposal(old,"old",true);S.olderProposal=null;render();},"f-text"));
+    return null;
+  }
   const saveState=()=>dirty()?(S.recoveryError?"未保存 · 本地副本不可用":"未保存 · 本地副本"):"已保存";
 
   const canLeave=()=>{
     if(writing){status("正在保存，请稍候。");return false;}
-    return (!S.reply || S.mode!=="write" || window.confirm("放下这段未采纳的建议？")) &&
+    return (!S.reply || S.mode!=="write" || writeProposal() || proposalBackedUp() || window.confirm(proposalCurrent()?"未采纳建议无法保存到本地。请先下载建议，仍要离开？":"建议基于旧版手稿，离开后不会在新版恢复。请先下载建议，仍要离开？")) &&
+      (!(S.mode==="write"&&S.partial?.text) || window.confirm("未完成的预览不会自动保存，仍要离开？")) &&
       (!dirty() || workingCopy() || window.confirm("本地副本无法保存。离开会丢失未保存修改，确定继续？"));
   };
   const cancelGeneration=(keepPreview=false)=>{
@@ -60,7 +161,7 @@
     if(keepPreview&&S.partial)S.partial.state="stopped";else S.partial=null;
   };
   const stopGeneration=()=>{cancelGeneration(true);S.err="";if(S.mode==="write"&&matchMedia("(max-width:760px)").matches)S.echo=false;render();if(S.mode==="write")sel("f-candidate-preview")?.scrollIntoView({block:"nearest"});};
-  const clearConversation=()=>{cancelGeneration();S.turns=[];S.conversationId=null;S.pendingPrompt="";S.reply=null;S.editingCandidate=false;};
+  const clearConversation=()=>{cancelGeneration();S.turns=[];S.conversationId=null;S.pendingPrompt="";S.reply=null;S.editingCandidate=false;S.proposalScope=null;S.recoveredProposal=false;S.proposalStorageError=false;S.foreignProposal=null;S.olderProposal=null;S.proposalStoredKey=null;S.proposalStoredRaw=null;};
   const clearEcho=()=>{clearConversation();S.reply=null;S.question="";S.selected="";S.selectionEnd=null;S.selectionStart=null;S.anchor=null;};
   const status=(msg,error=false)=>{S.err=error?msg:"";S.msg=error?"":msg;const out=sel("f-status");if(out){out.textContent=msg;out.classList.toggle("error",error);}};
   const guard=async(fn)=>{try{await fn();}catch(e){status(e.message||"操作未完成",true);}};
@@ -133,10 +234,29 @@
   window.addEventListener("ink:imported",e=>{if(demoImport)putLocal("inkecho.demo.id",e.detail.id);
     if(e.detail.readable)guard(async()=>{await refreshBooks();await openBook(e.detail.id,true);});
   });
+  function removedBook(id,local=false){
+    if(typeof id!=="string"||!id)return;
+    removedBooks.add(id);
+    try{
+      const prefixes=["inkecho.working."+id+".","inkecho.proposal.v1."+id+"."];
+      for(let i=localStorage.length-1;i>=0;i--){
+        const key=localStorage.key(i);if(key&&prefixes.some(prefix=>key.startsWith(prefix)))localStorage.removeItem(key);
+      }
+      localStorage.removeItem("inkecho.cursor."+id);
+      if(getLocal("inkecho.demo.id")===id)localStorage.removeItem("inkecho.demo.id");
+      if(local)putLocal("inkecho.bookRemoved",{id,time:Date.now()});
+    }catch{}
+    if(S.book?.id===id){
+      if(local)guard(()=>shelf(true));
+      else status("此作品已在另一页面移除。本页文字可下载，但无法再保存。",true);
+    }
+  }
+  window.addEventListener("ink:removed",e=>removedBook(e.detail?.id,true));
+  window.addEventListener("storage",e=>{if(e.key==="inkecho.bookRemoved"&&e.newValue){try{removedBook(JSON.parse(e.newValue).id);}catch{}}});
   async function openBook(id,force=false){
     if(!force && !canLeave())return;const token=advance();S.loading=true;S.book=null;S.draft=null;S.edit="";S.chapter=null;S.echo=false;render();
     try{const {book}=await api(endpoint("book",{novel_space_id:id}));if(token!==S.screen)return;
-      S.book=book;S.tab="read";S.mode="ask";
+      S.book=book;removedBooks.delete(book.id);S.tab="read";S.mode="ask";
       const stored=getLocal("inkecho.cursor."+id), ch=book.chapters.find(c=>c.id===stored?.id)||book.chapters[0];
       if(ch){await loadPage(ch.id,stored?.id===ch.id&&stored?.revision===book.revision?stored.offset:0,true);}
       else{S.loading=false;render();status("这份作品暂时没有可读章节，请到「管理作品」检查原文。",true);}
@@ -211,7 +331,7 @@
   async function bookAgain(id){const {book}=await api(endpoint("book",{novel_space_id:id}));if(S.book?.id===id)S.book=book;}
   function fit(area,min=40,max=100000){area.style.height="auto";area.style.height=Math.min(max,Math.max(min,area.scrollHeight+2))+"px";}
   const repeated=answer=>{const normalize=v=>v.normalize("NFC").replace(/\s+/gu,"").trim();const a=normalize(answer||""),d=normalize(S.edit||"");return !!a&&d.endsWith(a);};
-  const candidateHint=reply=>repeated(reply.answer)?"没有生成新文字。可改写后采纳。":(reply.truncated&&!reply.authorEdited?"正文因长度限制未完成，请编辑后再采纳。":(reply.trimmedPrefix?"已略去与稿件重复的开头。":""));
+  const candidateHint=reply=>!proposalCurrent()?"建议基于旧版手稿，仅可下载或舍弃。":repeated(reply.answer)?"没有生成新文字。可改写后采纳。":(reply.truncated&&!reply.authorEdited?"正文因长度限制未完成，请编辑后再采纳。":(reply.trimmedPrefix?"已略去与稿件重复的开头。":""));
   function literalRepeat(reply){
     const m=reply?.literal_repeat,b=S.book,d=S.draft;
     if(!m||reply.authorEdited||!b||!d||dirty()||m.policy!=="literal_repeat_warning_v1"||m.book_id!==b.id||m.source_revision!==b.revision||m.draft_id!==d.id||m.draft_revision!==d.revision||m.anchor_chapter_id!==d.chapter_id)return null;
@@ -229,7 +349,7 @@
     }else return null;
     return m;
   }
-  function updateCandidate(){const reply=S.reply,n=sel("f-adopt");if(!reply||!n)return;n.disabled=!reply.answer.trim()||repeated(reply.answer)||(reply.truncated&&!reply.authorEdited);sel("f-hint").textContent=candidateHint(reply);if(!literalRepeat(reply))sel("f-repeat-warning")?.remove();}
+  function updateCandidate(){const reply=S.reply,n=sel("f-adopt");if(!reply||!n)return;n.disabled=!proposalCurrent()||!reply.answer.trim()||repeated(reply.answer)||(reply.truncated&&!reply.authorEdited);sel("f-hint").textContent=candidateHint(reply);const recovery=sel("f-proposal-status");if(recovery)recovery.textContent=S.proposalStorageError?"本地建议副本无法保存，请下载。":S.recoveredProposal?"已恢复未采纳建议":"";if(!literalRepeat(reply))sel("f-repeat-warning")?.remove();}
   const repeatLink=reply=>{const match=literalRepeat(reply);return match?button("与前文有 "+match.visible_chars+" 字连续重复",run(()=>showLiteralRepeat(reply)),"f-text f-repeat-warning",{id:"f-repeat-warning","aria-label":"与前文有 "+match.visible_chars+" 字连续重复，查看原文"}):null;};
   async function showLiteralRepeat(reply){
     const match=literalRepeat(reply),b=S.book,d=S.draft;if(!match||S.reply!==reply)return;
@@ -266,22 +386,24 @@
   function candidate(){
     if(S.partial)return el("section",{className:"f-candidate",id:"f-candidate-preview"},
       el("div",{className:"f-candidate-caption"},el("span",{"aria-live":"polite"},S.busy?"✧ 正在起草…":S.partial.state==="stopped"?"已停止 · 未完成预览":"生成中断 · 未完成预览"),
-        S.busy?button("停止",stopGeneration,"f-outline",{"aria-label":"停止生成"}):button("收起预览",()=>{S.partial=null;render();},"f-text")),
+        S.busy?button("停止",stopGeneration,"f-outline",{"aria-label":"停止生成"}):[S.partial.text?button("下载预览",()=>downloadManuscript(S.draft.title+" · 未完成预览",S.partial.text),"f-text"):null,button("收起预览",()=>{S.partial=null;render();},"f-text")]),
       el("div",{id:"f-stream-candidate",className:"f-candidate-text"},S.partial.text),
       !S.busy?el("small",{className:"f-cite-note"},S.err?S.err+"。预览没有采纳到手稿。":"预览没有采纳到手稿，可复制需要的文字。"):null);
     if(!S.reply)return null;
-    const reply=S.reply, edit=el("textarea",{id:"f-candidate",className:"f-candidate-text","aria-label":"编辑候选段落",on:{focus:()=>{S.lastWritingEditor="f-candidate";},input:e=>{S.lastWritingEditor="f-candidate";if(reply.answer!==e.target.value)reply.authorEdited=true;reply.answer=e.target.value;fit(e.target,50);updateCandidate();},keydown:e=>{if(e.altKey&&e.shiftKey&&e.key.toLowerCase()==="f"){e.preventDefault();searchPrevious();}}}});
+    const reply=S.reply, edit=el("textarea",{id:"f-candidate",className:"f-candidate-text","aria-label":"编辑候选段落",on:{focus:()=>{S.lastWritingEditor="f-candidate";},input:e=>{S.lastWritingEditor="f-candidate";if(reply.answer!==e.target.value)reply.authorEdited=true;reply.answer=e.target.value;writeProposal();fit(e.target,50);updateCandidate();},keydown:e=>{if(e.altKey&&e.shiftKey&&e.key.toLowerCase()==="f"){e.preventDefault();searchPrevious();}}}});
     edit.value=reply.answer;
-    return el("section",{className:"f-candidate",id:"f-candidate-preview"},el("div",{className:"f-candidate-caption"},el("span",{},"✧ 续写建议"),button(S.editingCandidate?"完成编辑":"编辑",()=>{S.editingCandidate=!S.editingCandidate;render(S.editingCandidate?"f-candidate":null);},"f-text")),
+    return el("section",{className:"f-candidate",id:"f-candidate-preview"},el("div",{className:"f-candidate-caption"},el("span",{},"✧ 续写建议"),proposalCurrent()?button(S.editingCandidate?"完成编辑":"编辑",()=>{S.editingCandidate=!S.editingCandidate;render(S.editingCandidate?"f-candidate":null);},"f-text"):null),
       S.editingCandidate?edit:el("div",{className:"f-candidate-text"},reply.answer),
+      el("small",{id:"f-proposal-status",className:"f-muted"},S.proposalStorageError?"本地建议副本无法保存，请下载。":S.recoveredProposal?"已恢复未采纳建议":""),
       repeatLink(reply),
-      reply.sources?.length?el("details",{className:"f-sources"},el("summary",{},"此次参考的原文"),
+      proposalCurrent()&&reply.sources?.length?el("details",{className:"f-sources"},el("summary",{},"此次参考的原文"),
         canReuseReferences(reply)?button("复用本次参考",()=>reuseReferences(reply),"f-text f-reuse-references",{disabled:S.busy}):null,
         el("small",{className:"f-muted"},"这些片段是提供给模型的上下文，不代表已核对建议。"),reply.sources.map(src=>button([el("strong",{},src.title),el("span",{},src.quote)],run(()=>peekSource(src)),"f-cite"))):null,
       el("p",{id:"f-hint",className:"f-cite-note"},candidateHint(reply)),
       el("div",{className:"f-candidate-actions"},
-        button("采纳",run(async()=>{if(!reply.answer.trim()||repeated(reply.answer)||(reply.truncated&&!reply.authorEdited))return;await mutate("accept",[S.edit.trimEnd(),reply.answer.trim()].filter(Boolean).join("\n\n"));}),"f-primary",{id:"f-adopt",disabled:!reply.answer.trim()||repeated(reply.answer)||(reply.truncated&&!reply.authorEdited)}),
-        button("舍弃",()=>{if(S.turns.length)S.turns.at(-1).note="已舍弃本段建议。";S.reply=null;S.editingCandidate=false;render("f-question");},"f-text")));
+        button("采纳",run(async()=>{if(!proposalCurrent()||!reply.answer.trim()||repeated(reply.answer)||(reply.truncated&&!reply.authorEdited))return;await mutate("accept",[S.edit.trimEnd(),reply.answer.trim()].filter(Boolean).join("\n\n"));}),"f-primary",{id:"f-adopt",disabled:!proposalCurrent()||!reply.answer.trim()||repeated(reply.answer)||(reply.truncated&&!reply.authorEdited)}),
+        button("下载建议",()=>downloadManuscript(S.draft.title+" · 未采纳建议",reply.answer),"f-text"),
+        button("舍弃",()=>{if(S.turns.length)S.turns.at(-1).note="已舍弃本段建议。";removeProposal();S.reply=null;S.proposalScope=null;S.editingCandidate=false;S.recoveredProposal=false;S.proposalStorageError=false;render("f-question");},"f-text")));
   }
   function chapterLabel(b,id){
     const ch=b.chapters.find(c=>c.id===id);
@@ -329,7 +451,7 @@
       el("div",{className:"f-manuscript-origin"},button("原作 · "+(chapterLabel(b,d.chapter_id)||"手稿起点")+" ›",run(()=>peekSource()),"f-text"),button("查前文",run(searchPrevious),"f-text f-source-search",{"aria-label":"查前文","aria-keyshortcuts":"Alt+Shift+F",title:"查前文（Alt+Shift+F）"}),el("small",{},d.parent_id?"分支手稿":"从此处另写，不改动原作")),
       referenceTray(),
       S.conflict?el("div",{id:"f-conflict",className:"f-recovery",role:"alert"},"此稿已在另一页面更新，本页文字仍在。",button("查看最新稿",run(recoverConflict),"f-text"),button("下载本页",()=>downloadManuscript(d.title+" · 本页",S.edit),"f-text")):null,
-      area,candidate(),S.olderCopy?el("p",{className:"f-recovery",role:"status"},"有另一份未保存副本。",
+      area,candidate(),proposalRecovery(d),S.olderCopy?el("p",{className:"f-recovery",role:"status"},"有另一份未保存副本。",
         S.olderCopy.baseRevision===d.revision&&!dirty()?button("恢复",()=>{S.edit=S.olderCopy.text;workingCopy();render("f-editor");},"f-text"):null,
         button("下载副本",()=>downloadManuscript(S.olderCopy.title+" · 未保存",S.olderCopy.text),"f-text"),
         S.olderCopy.baseRevision!==d.revision?button("查看副本",()=>viewCopy(S.olderCopy),"f-text"):null,
@@ -350,7 +472,7 @@
     a.href=url;a.download=name+".md";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
   }
   function populateDraft(d,restore=false){if(S.draft?.id!==d.id)S.authorReferences=[];S.lastWritingEditor="f-editor";S.conflict=false;S.draft=d;S.edit=d.text||"";S.tab="draft";S.mode="write";S.recoveryError=false;
-    if(restore){const copy=getLocal(recoveryKey(d));if(copy&&typeof copy.text==="string")S.edit=copy.text;}
+    if(restore){const copy=getLocal(recoveryKey(d));if(copy&&typeof copy.text==="string")S.edit=copy.text;loadProposal();}
     S.olderCopy=olderCopy(d);
   }
   async function newDraft(ch,withEcho=false,rewrite=false){
@@ -381,7 +503,8 @@
     if(S.busy&&!fromAsk){cancelGeneration();render();}
     if(!fromAsk)S.partial=null;
     const d=S.draft,b=S.book;if(!d||!b)throw Error("请先打开手稿。");
-    const t=S.screen, priorEdit=S.edit, priorReply=S.reply, priorEditing=S.editingCandidate, key=recoveryKey(d,b);writing=true;
+    const t=S.screen, priorEdit=S.edit, priorReply=S.reply, priorEditing=S.editingCandidate, priorScope=S.proposalScope, key=recoveryKey(d,b);writing=true;
+    if(priorReply&&proposalCurrent())writeProposal();
     if(sel("f-editor"))sel("f-editor").readOnly=true;if(sel("f-save"))sel("f-save").disabled=true;if(sel("f-undo"))sel("f-undo").disabled=true;
     try{const {draft}=await api("/api/studio/draft",{action,novel_space_id:b.id,source_revision:b.revision,chapter_id:d.chapter_id,draft_id:d.id,expected_revision:d.revision,
         ...(version!=null?{version}:{}),...(text!==undefined?{text}:{}),...(action==="fork"?{title:Array.from(d.title).slice(0,90).join("")+" · 分支"}:(title?{title}:{}))});
@@ -389,7 +512,11 @@
       const concurrentEdit=S.edit!==priorEdit?S.edit:null;try{if(action!=="fork")localStorage.removeItem(key);}catch{}populateDraft(draft);if(concurrentEdit!=null){S.edit=concurrentEdit;workingCopy();}
 
       if(action==="accept"&&S.turns.length)S.turns.at(-1).note="已采纳到手稿。";
-      S.reply=action==="save"?priorReply:null;S.editingCandidate=action==="save"&&priorEditing;S.conversationId=null;if(action==="fork"||action==="restore"){S.turns=[];S.question="";}await bookAgain(b.id);writing=false;render();status(({save:"已保存",accept:"已采纳，可撤销",undo:"已撤销上次保存",fork:"已打开新分支",restore:"已恢复为新版本，可撤销"})[action]);
+      if(action==="accept")removeProposal(priorScope);
+      const keepProposal=action==="save"||action==="undo";
+      S.reply=keepProposal?priorReply:null;S.proposalScope=keepProposal?priorScope:null;S.editingCandidate=keepProposal&&proposalCurrent()&&priorEditing;
+      S.foreignProposal=null;S.olderProposal=null;if(!keepProposal){S.recoveredProposal=false;S.proposalStorageError=false;S.proposalStoredKey=null;S.proposalStoredRaw=null;}
+      S.conversationId=null;if(action==="fork"||action==="restore"){S.turns=[];S.question="";}await bookAgain(b.id);writing=false;render();status(({save:"已保存",accept:"已采纳，可撤销",undo:"已撤销上次保存",fork:"已打开新分支",restore:"已恢复为新版本，可撤销"})[action]);
     }catch(e){if(e.message.includes("稿件已在其他页面修改")){if(t===S.screen){S.conflict=true;workingCopy();render();sel("f-conflict")?.scrollIntoView({block:"nearest"});}}throw e;
     }finally{writing=false;if(sel("f-editor"))sel("f-editor").readOnly=false;if(sel("f-save"))sel("f-save").disabled=!dirty();if(sel("f-undo"))sel("f-undo").disabled=dirty()||S.draft?.can_undo===false;}
   }
@@ -552,7 +679,7 @@
   }
   async function recoverConflict(){
     const d=S.draft,b=S.book,t=S.screen;if(!d||!b||writing)return;
-    if(S.reply&&!confirm("查看最新手稿将结束此候选段落；本页未保存的文字仍保留。继续？"))return;
+    if(S.reply&&!confirm("查看最新手稿后，旧版建议不会自动恢复。请先下载需要的建议，仍要继续？"))return;
     if(!workingCopy())throw Error("本地副本无法保存，请先下载本页文字。");
     const {draft}=await api(endpoint("draft",{novel_space_id:b.id,draft_id:d.id}));
     if(S.screen!==t||S.draft?.id!==d.id)return;
@@ -583,7 +710,7 @@
     if(S.partial)turns.push(el("div",{className:"f-turn"},el("p",{className:"f-userbubble"},S.partial.prompt),
       el("p",{className:"f-thinking","aria-live":"polite"},S.busy?(write?"正文旁正在起草…":"正在阅读相关原文…"):S.partial.state==="stopped"?"已停止；下次从当前原文或手稿重新开始。":"生成中断，未保存本条答复。"),
       write?null:el("p",{id:"f-stream-answer",className:"f-response"},S.partial.text)));
-    const clear=()=>{if(write&&S.reply&&!confirm("舍弃当前候选段落？"))return;clearConversation();render("f-question");};
+    const clear=()=>{if(write&&S.reply&&!confirm("舍弃当前候选段落？"))return;if(write)removeProposal();clearConversation();render("f-question");};
     return el("aside",{id:"f-echo",className:"f-echo","aria-label":"书边对话"},
       el("header",{className:"f-echo-header"},el("div",{},el("h2",{},write?"一起写":"书边对话"),el("small",{className:"f-muted"},S.selected&&!write?"截止选段末尾":"截止当前"+(write?"手稿起点":"阅读页末尾"))),
         el("div",{className:"f-chat-controls"},button("×",()=>{S.echo=false;render();},"f-text f-close-chat",{"aria-label":"收起对话"}),el("details",{className:"f-menu f-chat-menu"},el("summary",{"aria-label":"对话操作"},"···"),el("div",{},button("新对话",clear),button("模型设置",()=>openTools("settings")))))),
@@ -643,6 +770,7 @@
   async function ask(){
     const b=S.book,d=S.draft,isWrite=S.mode==="write",ch=isWrite?d?.chapter_id:S.chapter?.id,q=S.question.trim();
     if(!q||!ch||S.busy)return;if(writing){status("正在保存，请稍候。",true);return;}
+    if(isWrite&&S.reply&&!confirm("重新起草成功后会替换当前未采纳建议。继续？"))return;
 
     // The client never sends a chapter after the cursor, the full book, or old conversations.
     const saved=getLocal("inkecho.service.v1",{}),pv=saved.provider,mo=saved.model;
@@ -683,11 +811,14 @@
           if(m){if(original===output&&m.candidate_offset>=removed){reply.literal_repeat={...m,candidate_offset:m.candidate_offset-removed,candidate_end:m.candidate_end-removed};}else delete reply.literal_repeat;}
         }
       }
-      S.partial=null;S.reply={...reply,prompt:q};S.turns.push(isWrite?{prompt:q,note:"已在正文末尾生成续写建议。"}:S.reply);if(S.turns.length>40)S.turns.shift();S.editingCandidate=false;if(S.question.trim()===q)S.question="";
+      if(isWrite)removeProposal();
+      S.partial=null;S.reply={...reply,prompt:q};
+      if(isWrite){S.proposalScope=proposalScope();S.recoveredProposal=false;S.foreignProposal=null;S.olderProposal=null;writeProposal();}
+      S.turns.push(isWrite?{prompt:q,note:"已在正文末尾生成续写建议。"}:S.reply);if(S.turns.length>40)S.turns.shift();S.editingCandidate=false;if(S.question.trim()===q)S.question="";
     }catch(e){if(live()){S.err=e.message||"生成请求中断。";S.conversationId=null;if(S.partial)S.partial.state="error";if(isWrite&&S.err.includes("稿件已在其他页面修改"))S.conflict=true;}}
     finally{if(live()){S.busy=false;S.controller=null;if(S.partial?.state==="streaming")S.partial=null;render("f-question");if(sel("f-transcript"))sel("f-transcript").scrollTop=sel("f-transcript").scrollHeight;if(isWrite){if(S.reply&&matchMedia("(max-width:760px)").matches){S.echo=false;render();}sel("f-candidate-preview")?.scrollIntoView({block:"nearest"});}}}
   }
-  window.addEventListener("beforeunload",e=>{if(dirty() || (S.reply && S.mode==="write")){e.preventDefault();e.returnValue="";}});
+  window.addEventListener("beforeunload",e=>{if(dirty()|| (S.mode==="write"&&((S.reply&&!writeProposal()&&!proposalBackedUp())||S.partial?.text))){e.preventDefault();e.returnValue="";}});
   window.addEventListener("ink:leave-view",e=>{if(e.detail.from!=="home")return;
     if(!canLeave()){e.preventDefault();return;}
     if(S.busy){cancelGeneration();render();}

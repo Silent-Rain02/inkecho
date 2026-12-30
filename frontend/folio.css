@@ -233,3 +233,9 @@ body[data-workspace-view=home] .toast{display:none;}
 
 #folio .f-history-row{min-width:0}
 #folio .f-history-row .f-history-excerpt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--folio-ink);font-weight:400;font-size:14px}
+
+/* Download is a safe escape hatch for a proposal, not another save button. */
+#folio #f-proposal-status:empty{display:none}
+#folio .f-candidate-caption,#folio .f-candidate-actions{flex-wrap:wrap;gap:6px}
+#folio .f-proposal-recovery button{padding:6px 9px}
+@media(max-width:760px),(pointer:coarse){#folio .f-proposal-recovery button{min-height:44px;touch-action:manipulation}}
